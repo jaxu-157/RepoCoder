@@ -1,0 +1,14 @@
+.venv/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+native/*.exe
+.repocoder_deps/
+.repocoder-wheels-*/
+ui/node_modules/
+ui/dist/
+ui/dist-agents/

@@ -1,0 +1,11 @@
+# Copy this file to %LOCALAPPDATA%\RepoCoder\config.toml.
+# Only listed tools are visible to RepoCoder's model.
+
+[mcp.servers.langchain_docs]
+transport = "http"
+url = "https://docs.langchain.com/mcp"
+
+[mcp.servers.langchain_docs.tools]
+search_docs_by_lang_chain = "auto"
+query_docs_filesystem_docs_by_lang_chain = "auto"
+submit_feedback = "review"

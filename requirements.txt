@@ -1,0 +1,16 @@
+langchain[mcp]>=1.5.3,<2
+langgraph
+langchain-openai
+python-dotenv
+httpx[socks]
+beautifulsoup4
+pymupdf
+python-docx
+python-pptx
+langgraph-checkpoint-sqlite
+pydantic
+PyYAML
+fastapi
+uvicorn
+prompt-toolkit>=3,<4
+packaging>=23

@@ -1,0 +1,116 @@
+"""Persist streaming graph updates and approval pauses."""
+
+from dataclasses import dataclass, replace
+from app.agent.usage import ModelRequestTimeout, current_run
+from app.persistence.coordination import acknowledge, event, execution_limit, stop_requested
+from app.execution.jobs import JobStopped
+
+from langchain.messages import AIMessage
+
+from app.persistence.db import pause_run, save_approval, save_tool_calls, update_task_usage
+from app.persistence.trace import extract_tool_calls
+from app.security.approval import classify_call
+
+
+@dataclass(frozen=True)
+class ApprovalPending:
+    run_id: int
+    request: dict
+    task_id: int | None = None
+
+
+def _stream_and_record(graph, graph_input, context, config, run_id: int,
+                       saved_ids: set[str]):
+    from app.execution.jobs import drain
+    from app.security.sandbox.resources import scope
+    identity = scope.set(f"task-{context.task_id}-run-{run_id}")
+    token = current_run.set(run_id)
+    try:
+        return _record(graph, graph_input, replace(context, run_id=run_id), config, run_id, saved_ids)
+    except ModelRequestTimeout as exc:
+        if context.task_id is None:
+            raise
+        # Workers belong to this process. Do not cancel them on a model timeout.
+        tid = context.task_id
+        if stop_requested(tid):
+            drain(run_id, cancel=True)
+            raise JobStopped("用户已停止执行，任务已暂停。") from exc
+        event(tid, "model_timeout", "模型请求超时，等待本轮已提交的作业结束，仍可暂停或延时。")
+        drain(run_id)
+        if stop_requested(tid):
+            raise JobStopped("用户已停止执行，任务已暂停。") from exc
+        raise JobStopped("模型请求超时，执行已暂停。已保留当前进度和作业记录，可继续核对结果。") from exc
+    except BaseException:
+        drain(run_id, cancel=True)
+        raise
+    finally:
+        scope.reset(identity)
+        current_run.reset(token)
+
+
+def _record(graph, graph_input, context, config, run_id, saved_ids):
+    final_state = None
+    acknowledged = set()
+    warned_limits = set()
+    for state in graph.stream(graph_input, context=context, config=config,
+                              stream_mode="values"):
+        if "messages" not in state:
+            continue
+        final_state = state
+        request = state.get("approval_request") or {}
+        calls = request.get("calls", [])
+        last = state["messages"][-1]
+        if calls and isinstance(last, AIMessage) and last.tool_calls and (
+            {call["id"] for call in calls} == {call["id"] for call in last.tool_calls}
+        ):
+            decision = state.get("approval_decision")
+            restricted = set(request.get("restricted_ids", []))
+            for call in calls:
+                sensitive = (call["name"] == "install_dependency" or
+                             call["name"].startswith("mcp_") or
+                             classify_call(call, context) == "human")
+                if not sensitive:
+                    continue
+                if decision == "human":
+                    status = "pending"
+                elif decision == "deny":
+                    status = "human_denied" if restricted else "denied"
+                elif decision == "allow":
+                    status = "human_approved" if call["id"] in restricted else "auto_approved"
+                else:
+                    continue
+                save_approval(run_id, call, status)
+        if context.task_id is not None:
+            if isinstance(last, AIMessage) and not last.tool_calls and last.content and not state.get("turn_end") and (
+                    state["model_calls"] > context.initial_calls):
+                from app.persistence.coordination import connection
+                with connection(write=True) as conn:
+                    conn.execute("UPDATE runs SET draft_answer=coalesce(draft_answer,?) WHERE id=?",
+                                 (str(last.content), run_id))
+            update_task_usage(context.task_id, state["model_calls"])
+            limit = execution_limit(context.task_id)
+            remaining = limit - state["model_calls"]
+            if limit >= 20 and 0 < remaining <= 10 and limit not in warned_limits:
+                event(context.task_id, "budget", f"执行预算剩余 {remaining} 次，可在运行中提高总预算")
+                warned_limits.add(limit)
+            received = set(state.get("received_ids", [])) - acknowledged
+            acknowledge(context.task_id, run_id, received)
+            acknowledged.update(received)
+        records = extract_tool_calls(state["messages"])
+        new_records = [record for record in records
+                       if record["tool_call_id"] not in saved_ids]
+        if new_records:
+            save_tool_calls(run_id, new_records)
+            saved_ids.update(record["tool_call_id"] for record in new_records)
+        if context.task_id is not None and stop_requested(context.task_id):
+            raise JobStopped("用户已停止执行，任务已暂停。")
+    snapshot = graph.get_state(config)
+    if snapshot.next == ("human_approval",) and snapshot.values.get("approval_decision") == "human":
+        request = snapshot.values["approval_request"]
+        from app.execution.jobs import drain
+        drain(run_id)
+        pause_run(run_id, request)
+        return ApprovalPending(run_id, request, context.task_id)
+    if final_state is None:
+        raise RuntimeError("Agent 没有返回状态")
+    return final_state
