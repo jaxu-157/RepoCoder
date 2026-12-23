@@ -191,7 +191,7 @@ def increase_supervisor_budget(task_id, value):
 
 
 def execution_limit(task_id):
-    return rows("""SELECT min(max_model_calls, coalesce((SELECT start_usage+budget FROM turns
+    return rows("""SELECT min(coalesce(nullif(max_model_calls,0), ?), coalesce((SELECT start_usage+budget FROM turns
         WHERE task_id=tasks.id AND kind='execute' AND status='running'
-        ORDER BY id DESC LIMIT 1),max_model_calls))-child_calls AS available
-        FROM tasks WHERE id=?""", task_id)[0]["available"]
+        ORDER BY id DESC LIMIT 1),?))-child_calls AS available
+        FROM tasks WHERE id=?""", float("inf"), float("inf"), task_id)[0]["available"]

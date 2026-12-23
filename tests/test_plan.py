@@ -16,6 +16,24 @@ from app.tools.plan import update_plan_tool
 
 
 class PlanTests(unittest.TestCase):
+    def test_unlimited_execution_still_honors_turn_limit(self):
+        from app.config import DEFAULT_TASK_MODEL_CALLS, task_exhausted
+        from app.persistence.coordination import execution_limit
+        with tempfile.TemporaryDirectory() as directory, patch.object(db, "DB_PATH", Path(directory) / "db"):
+            tid = db.create_task(directory, "继续", DEFAULT_TASK_MODEL_CALLS)
+            db.update_task_usage(tid, 501)
+            self.assertFalse(task_exhausted(db.get_task(tid)))
+            self.assertEqual(execution_limit(tid), float("inf"))
+            db.increase_task_budget(tid, 600)
+            self.assertEqual(execution_limit(tid), 600)
+            db.increase_task_budget(tid, 0)
+            with closing(sqlite3.connect(db.DB_PATH)) as conn:
+                conn.execute("UPDATE tasks SET child_calls=2 WHERE id=?", (tid,))
+                conn.execute("""INSERT INTO turns(id,thread_id,task_id,kind,question,status,budget,start_usage)
+                    SELECT 1,thread_id,id,'execute','test','running',10,501 FROM tasks WHERE id=?""", (tid,))
+                conn.commit()
+            self.assertEqual(execution_limit(tid), 509)
+
     def test_exhausted_task_can_receive_a_larger_total_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "repocoder.db"

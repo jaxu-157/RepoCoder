@@ -3,7 +3,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import RLock
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -12,11 +12,16 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.persistence import db
+from app.computer import session as desktop_session
 from app.execution import runner, background
+from app.execution.operator_actions import snapshot, workspace
+from app.agent.context import memory
 from app.agent import supervisor
+from app.agent.profiles import catalog
+from app.agent.workflow.evidence import observe
 from app.integrations import python_env
 from app.persistence.coordination import enqueue, inbox, control, increase_supervisor_budget, request_stop
-from app.config import DEFAULT_TASK_MODEL_CALLS
+from app.config import DEFAULT_TASK_MODEL_CALLS, task_exhausted
 from app.security.external_files import grant_external_files
 from app.gui.changes import changed_files, file_diff
 from app.gui.history import live_task_state
@@ -38,14 +43,48 @@ class Material(BaseModel):
     kind: Literal["file", "directory"] = "file"
 
 
-class StartRequest(BaseModel):
+class ModelSelection(BaseModel):
+    model_profile: str = Field(default="",max_length=100)
+
+
+TaskBudget = Literal[0] | Annotated[int, Field(ge=3, le=2**63-1)]
+
+
+class TaskBudgetRequest(BaseModel):
+    budget: TaskBudget
+
+
+class StartRequest(ModelSelection):
     repo_path: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
     kind: Literal["auto", "task", "quick"] = "task"
     thread_id: int | None = None
-    budget: int = Field(default=DEFAULT_TASK_MODEL_CALLS, ge=3)
+    budget: TaskBudget = DEFAULT_TASK_MODEL_CALLS
     criteria: list[str] = Field(default_factory=list)
     materials: list[Material] = Field(default_factory=list)
+    permission_mode: Literal["ask", "full"] = "ask"
+
+
+class DesktopRequest(BaseModel):
+    session: str = Field(min_length=1, max_length=64)
+    action: Literal["pause", "resume", "stop"]
+
+
+class PermissionRequest(BaseModel):
+    permission_mode: Literal["ask", "full"]
+
+
+class UndoRequest(BaseModel):
+    path: str | None = None
+    candidate: bool = False
+
+
+class MemoryRequest(BaseModel):
+    action: Literal["add","edit","accept","delete","pause","enable","disable"]
+    scope: Literal["project","global"]
+    identifier: int | None = None
+    body: str = ""
+    days: int = 0
 
 
 class ContinueRequest(BaseModel):
@@ -58,9 +97,10 @@ class TurnBudget(BaseModel):
     budget: int | None = Field(default=None, ge=3)
 
 
-class Goal(BaseModel):
+class Goal(ModelSelection):
     objective: str = Field(min_length=1)
-    budget: int = Field(default=DEFAULT_TASK_MODEL_CALLS, ge=3)
+    budget: TaskBudget = DEFAULT_TASK_MODEL_CALLS
+    permission_mode: Literal["ask", "full"] = "ask"
 
 
 class BudgetRequest(BaseModel):
@@ -154,6 +194,19 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
         return {"tasks": tasks, "quick": run_history(limit=30), "job": worker.current(),
                 "default_budget": DEFAULT_TASK_MODEL_CALLS}
 
+    @app.get("/api/models")
+    def models():
+        return catalog()
+
+    @app.post("/api/tasks/{task_id}/model")
+    def set_model(task_id: int, request: ModelSelection):
+        with worker.lock:
+            worker.require_idle()
+            db.get_task(task_id)
+            if background.busy(task_id) or background.busy(task_id, "supervisor"):
+                raise HTTPException(409, "请在本轮结束后切换模型")
+            return runner.change_task_model(task_id, request.model_profile)
+
     @app.get("/api/threads")
     def conversations():
         db.init_db()
@@ -171,7 +224,9 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
         thread = threads.rows("SELECT * FROM threads WHERE id=?",thread_id)
         if not thread:
             raise ValueError("会话不存在")
-        tid = runner.start_task(thread[0]["repo_path"], request.objective, request.budget, thread_id=thread_id)
+        tid = runner.start_task(thread[0]["repo_path"], request.objective, request.budget,
+                                thread_id=thread_id, permission_mode=request.permission_mode,
+                                model_profile=request.model_profile)
         return {"task_id":tid, "thread_id":thread_id}
 
     @app.post("/api/tasks/{task_id}/turn-budget")
@@ -185,7 +240,17 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
         task = db.get_task(task_id)
         return {"task": task, "runs": run_history(task_id), "progress": live_task_state(task_id),
                 "monitor": supervisor.snapshot(task_id),
+                "desktop": desktop_session.status(task_id),
                 "supervisor": run_history(task_id, role="supervisor", limit=30)}
+
+    @app.post("/api/tasks/{task_id}/permissions")
+    def set_permissions(task_id: int, request: PermissionRequest):
+        with worker.lock:
+            worker.require_idle()
+            task = db.get_task(task_id)
+            if background.busy(task_id):
+                raise HTTPException(409, "任务运行中，请在本轮结束后切换权限")
+            return runner.change_task_permissions(task_id, request.permission_mode)
 
     @app.post("/api/tasks/{task_id}/auto", status_code=202)
     def auto_message(task_id:int,request:ContinueRequest):
@@ -205,13 +270,22 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
     def manage_job(task_id: int, job_id: int, request: ControlRequest):
         return {"detail": control(task_id, job_id, request.action, request.seconds)}
 
+    @app.post("/api/tasks/{task_id}/desktop", status_code=202)
+    def desktop_command(task_id: int, request: DesktopRequest):
+        db.get_task(task_id)
+        desktop_session.request(task_id, request.session, request.action)
+        return {"status":"requested"}
+
     @app.post("/api/tasks/{task_id}/stop")
     def stop_task(task_id: int):
         return {"detail": request_stop(task_id)}
 
     @app.get("/api/runs/{run_id}")
     def run_detail(run_id: int):
-        return {"run": db.get_run(run_id), "tools": db.get_tool_calls(run_id),
+        tools = db.get_tool_calls(run_id)
+        for record in tools:
+            record["observation"] = observe(record).summary
+        return {"run": db.get_run(run_id), "tools": tools,
                 "approvals": db.get_approvals(run_id)}
 
     def python_root(task_id):
@@ -231,6 +305,17 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
     @app.post("/api/tasks/{task_id}/python/inspect")
     def python_inspect(task_id: int, request: PythonSelection):
         return python_env.inspect_environment(python_root(task_id), request.environment_id)
+
+    @app.get("/api/capabilities")
+    def capabilities():
+        from app.tools.dynamic.promotion import shared_catalog
+        from app.computer.experience import listing
+        return {"tools": shared_catalog(), "techniques":listing()}
+
+    @app.post("/api/capabilities/{name}/{action}")
+    def change_capability(name: str, action: Literal["enable","disable"]):
+        from app.tools.dynamic.promotion import set_enabled
+        return set_enabled(name,action=="enable")
 
     @app.get("/api/tasks/{task_id}/task-tools")
     def task_tools(task_id: int):
@@ -260,8 +345,13 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
                 grant_external_files(root, documents)
                 return worker.start(None, prompt, lambda notify: runner.run_agent(
                     prompt, str(root), documents, on_run_started=notify, thread_id=request.thread_id,
+                    permission_mode=request.permission_mode,
+                    model_profile=request.model_profile,
                 ))
-            task_id = runner.start_task(str(root), prompt, request.budget, request.criteria, documents,thread_id=request.thread_id)
+            task_id = runner.start_task(str(root), prompt, request.budget, request.criteria, documents,
+                                        thread_id=request.thread_id,
+                                        permission_mode=request.permission_mode,
+                                        model_profile=request.model_profile)
             return launch_turn(task_id, None, "execute", prompt)
 
     def launch_turn(task_id, instruction, mode, prompt):
@@ -292,7 +382,7 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
                 raise HTTPException(409, "请先处理待审批操作，或使用监管提问")
             if running:
                 if mode in ("audit", "interrupt"):
-                    if mode == "interrupt" and task["model_calls_used"] >= task["max_model_calls"]:
+                    if mode == "interrupt" and task_exhausted(task):
                         raise HTTPException(409, "请先提高执行预算")
                     return background.launch(task_id, instruction, interrupt=True,
                                              mode="audit" if mode == "audit" else "execute")
@@ -303,7 +393,7 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
 
             if mode in ("auto", "interrupt"):
                 mode = "execute"
-            if mode == "execute" and task["model_calls_used"] >= task["max_model_calls"]:
+            if mode == "execute" and task_exhausted(task):
                 raise HTTPException(409, "请先提高任务预算")
             resumable = latest and latest["status"] in {"running", "interrupted", "failed", "paused"}
             if not instruction and not resumable and inbox(task_id):
@@ -313,7 +403,7 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
             return launch_turn(task_id, instruction or None, mode, instruction or "继续任务")
 
     @app.post("/api/tasks/{task_id}/budget")
-    def budget(task_id: int, request: BudgetRequest):
+    def budget(task_id: int, request: TaskBudgetRequest):
         with worker.lock:
             db.increase_task_budget(task_id, request.budget)
             return db.get_task(task_id)
@@ -359,6 +449,26 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
         entries.sort(key=lambda item: (not item["directory"], item["name"].casefold()))
         return {"path": str(folder), "parent": str(folder.parent), "entries": entries[:1000],
                 "home": str(Path.home()), "desktop": str(Path.home() / "Desktop")}
+
+    @app.get("/api/runs/{run_id}/snapshot")
+    def snapshot_view(run_id:int, path:str|None=None):
+        return snapshot(run_id,path)
+
+    @app.post("/api/runs/{run_id}/undo")
+    def undo(run_id:int, request:UndoRequest):
+        with worker.lock:
+            worker.require_idle()
+            return snapshot(run_id,request.path,undo=True,candidate=request.candidate)
+
+    @app.get("/api/memory")
+    def memories(task_id:int|None=None, run_id:int|None=None):
+        return memory.listing(workspace(task_id,run_id))
+
+    @app.post("/api/memory")
+    def edit_memory(request:MemoryRequest, task_id:int|None=None, run_id:int|None=None):
+        root = workspace(task_id,run_id)
+        memory.change(root,**request.model_dump())
+        return memory.listing(root)
 
     @app.get("/api/changes")
     def changes(task_id: int | None = None, run_id: int | None = None, path: str | None = None):

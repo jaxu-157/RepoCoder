@@ -1,8 +1,12 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 from app.config import positive_int_env
 from app.security.process_runner import run_process
+from app.security.sandbox.windows import run_host_process
+from app.integrations.python_env import selected
+from app.security.permissions import validate
 
 
 def run_tool_in_subprocess(
@@ -10,19 +14,24 @@ def run_tool_in_subprocess(
     args: dict,
     cwd: Path,
     timeout: int | None = None,
+    permission_mode: str = "ask",
 ) -> object:
+    validate(permission_mode)
     worker = Path(__file__).resolve().parent / "worker.py"
     if timeout is None:
         timeout = positive_int_env("REPOCODER_TASK_TOOL_TIMEOUT_SECONDS", 300)
 
     try:
-        process = run_process(
-            ["python", "-X", "utf8", str(worker), str(source_path.resolve())],
-            cwd=cwd,
-            timeout=timeout,
-            input_text=json.dumps(args, ensure_ascii=False),
-            readable_paths=(worker, source_path),
-        )
+        argv = ["python", "-X", "utf8", str(worker), str(source_path.resolve())]
+        payload = json.dumps(args, ensure_ascii=False)
+        if permission_mode == "full":
+            process = run_host_process(argv, cwd=cwd, timeout=timeout,
+                                       environment=dict(os.environ), runtime=selected(cwd),
+                                       input_text=payload)
+        else:
+            process = run_process(argv, cwd=cwd, timeout=timeout,
+                                  input_text=payload,
+                                  readable_paths=(worker, source_path))
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"工具运行超过 {timeout} 秒") from error
 

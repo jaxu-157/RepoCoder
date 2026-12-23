@@ -55,6 +55,27 @@ class ApprovalFlowTests(unittest.TestCase):
             patch.object(agent, "base_model", model),
         )
 
+    def test_full_mode_runs_host_command_without_per_call_approval(self):
+        with TemporaryDirectory(prefix="RepoCoderFullAccessTest-") as temp:
+            directory = Path(temp)
+            workspace = directory / "workspace"
+            workspace.mkdir()
+            outside = directory / "outside.txt"
+            model = ScriptedModel("run_command", {
+                "argv": [sys.executable, "-c",
+                         "from pathlib import Path; Path(r'" + str(outside) + "').write_text('ok')"],
+            })
+            patches = self._patches(directory, model)
+            with patches[0], patches[1], patches[2], patches[3]:
+                answer = runner.run_agent("写入测试目录中的外部文件", str(workspace),
+                                          permission_mode="full")
+                self.assertEqual(answer, "已完成")
+                run_id = db.list_runs(1)[0]["id"]
+                self.assertTrue(outside.exists(), db.get_tool_calls(run_id))
+                self.assertEqual(outside.read_text(), "ok")
+                self.assertEqual(db.get_run(run_id)["permission_mode"], "full")
+                self.assertEqual(db.get_approvals(run_id), [])
+
     def test_host_command_pauses_then_runs_only_after_approval(self):
         with TemporaryDirectory(prefix="RepoCoderApprovalTest-") as temp:
             directory = Path(temp)
@@ -135,7 +156,8 @@ class ApprovalFlowTests(unittest.TestCase):
                               Mock(invoke=Mock(return_value=review))):
                 task_id = runner.start_task(str(workspace), "检查项目")
                 answer = runner.run_task_turn(task_id)
-                self.assertEqual(answer, "已完成")
+                self.assertIn("证据不足",answer)
+                self.assertTrue(answer.endswith("已完成"))
                 task = db.get_task(task_id)
                 self.assertEqual(task["status"], "blocked")
                 self.assertEqual(task["acceptance_criteria"], ["检查完成"])

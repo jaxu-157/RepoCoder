@@ -1,0 +1,10 @@
+Pillow>=10
+rapidocr-onnxruntime>=1.4,<2
+fastmcp>=3,<5
+openai>=1
+mss>=10.2,<11
+uiautomation>=2.0.20,<3; sys_platform == "win32"
+opencv-python>=4.8,<6
+websockets>=14,<18
+dxcam[winrt]==0.3.0; sys_platform == "win32" and platform_machine == "AMD64"
+pywin32>=306; sys_platform == "win32"

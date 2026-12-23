@@ -54,7 +54,7 @@ def snapshot(task_id):
         "executor": {"run": last.get("id"), "state": last.get("status"),
                      "task": task["status"], "summary": task["progress_summary"][-1500:],
                      "answer": (last.get("answer") or "")[-1600:], "error": last.get("error"),
-                     "used": task["model_calls_used"], "budget": task["max_model_calls"]},
+                     "used": task["model_calls_used"], "budget": task["max_model_calls"] or "不限"},
         "used": agents["used"], "budget": agents["budget"], "jobs": jobs,
         "messages": rows("SELECT * FROM messages WHERE task_id=? AND recipient='executor' ORDER BY id DESC LIMIT 12", task_id),
         "queued": rows("SELECT count(*) AS n FROM messages WHERE task_id=? AND recipient='executor' AND status='queued'", task_id)[0]["n"],
@@ -64,9 +64,13 @@ def snapshot(task_id):
             AND status='success' ORDER BY id DESC LIMIT 3""", last.get("id")),
         "tools": rows("SELECT tool_name,status FROM tool_calls WHERE run_id=? ORDER BY id DESC LIMIT 6",
                       last.get("id")),
-        "usage": rows("""SELECT purpose,count(*) AS calls,sum(input_tokens) AS inputs,
-                    sum(output_tokens) AS outputs FROM model_calls JOIN runs ON runs.id=model_calls.run_id
-                    WHERE task_id=? GROUP BY purpose""", task_id),
+        "usage": rows("""SELECT purpose,provider,model,mode,served_model,count(*) AS calls,
+                    sum(model_calls.status != 'ok') AS failures,sum(input_tokens) AS inputs,
+                    sum(output_tokens) AS outputs,sum(cached_tokens) AS cached,
+                    sum(reasoning_tokens) AS reasoning,sum(duration_ms) AS duration_ms,
+                    CASE WHEN count(cost_cny)=count(*) THEN sum(cost_cny) END AS cost_cny
+                    FROM model_calls JOIN runs ON runs.id=model_calls.run_id
+                    WHERE task_id=? GROUP BY purpose,provider,model,mode,served_model""", task_id),
     }
 
 

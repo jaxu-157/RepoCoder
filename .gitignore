@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
+Microsoft/
 *.db
 *.db-wal
 *.db-shm
@@ -12,3 +14,4 @@ native/*.exe
 ui/node_modules/
 ui/dist/
 ui/dist-agents/
+eval-runs/

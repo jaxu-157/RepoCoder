@@ -2,6 +2,7 @@ import json
 import sqlite3
 
 from . import db
+from app.security.permissions import validate
 
 
 
@@ -12,11 +13,14 @@ def create_task(
     acceptance_criteria: list[str] | None = None,
     external_files: list[dict] | None = None,
     *, thread_id: int | None = None,
+    permission_mode: str = "ask",
+    model_profile: str = "",
 ) -> int:
     if not objective.strip():
         raise ValueError("任务目标不能为空")
-    if max_model_calls < 3:
-        raise ValueError("模型调用预算至少为3")
+    if max_model_calls != 0 and max_model_calls < 3:
+        raise ValueError("预算为 0 表示不限，否则至少为 3 次")
+    validate(permission_mode)
 
     db.init_db()
     conn = sqlite3.connect(db.DB_PATH)
@@ -29,8 +33,8 @@ def create_task(
             """
             INSERT INTO tasks
                 (repo_path, objective, user_criteria, acceptance_criteria,
-                 external_files, status, max_model_calls, thread_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 external_files, permission_mode, status, max_model_calls, thread_id, model_profile)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 repo_path,
@@ -38,8 +42,8 @@ def create_task(
                 json.dumps(acceptance_criteria or [], ensure_ascii=False),
                 json.dumps(acceptance_criteria or [], ensure_ascii=False),
                 json.dumps(external_files or [], ensure_ascii=False),
-                "active",
-                max_model_calls, thread_id,
+                permission_mode, "active",
+                max_model_calls, thread_id, model_profile,
             ),
         )
         conn.commit()
@@ -57,7 +61,7 @@ def get_task(task_id: int) -> dict:
         row = conn.execute(
             """
             SELECT id, thread_id, turn_budget, repo_path, objective, user_criteria, acceptance_criteria,
-                   external_files,
+                   external_files, permission_mode, model_profile,
                    status, progress_summary, max_model_calls,
                    model_calls_used, child_calls, created_at, updated_at
             FROM tasks
@@ -78,20 +82,36 @@ def get_task(task_id: int) -> dict:
         conn.close()
 
 
-def increase_task_budget(task_id: int, max_model_calls: int) -> None:
-    task = get_task(task_id)
-    if max_model_calls <= task["max_model_calls"]:
-        raise ValueError("新预算必须大于当前总预算")
+def set_task_permission_mode(task_id: int, mode: str) -> None:
+    validate(mode)
+    get_task(task_id)
     conn = sqlite3.connect(db.DB_PATH)
     try:
-        conn.execute(
+        conn.execute("UPDATE tasks SET permission_mode=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                     (mode, task_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def increase_task_budget(task_id: int, max_model_calls: int) -> None:
+    task = get_task(task_id)
+    if max_model_calls and max_model_calls < 3:
+        raise ValueError("预算为 0 表示不限，否则至少为 3 次")
+    if max_model_calls and max_model_calls <= max(task["max_model_calls"], task["model_calls_used"]):
+        raise ValueError("新上限必须高于已用次数和已有有限上限，输入 0 取消限制")
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
+        result = conn.execute(
             """
             UPDATE tasks
             SET max_model_calls = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND max_model_calls < ?
+            WHERE id = ? AND (? = 0 OR max(max_model_calls, model_calls_used) < ?)
             """,
-            (max_model_calls, task_id, max_model_calls),
+            (max_model_calls, task_id, max_model_calls, max_model_calls),
         )
+        if not result.rowcount:
+            raise ValueError("任务额度或用量已变化，请刷新后重新设置")
         conn.commit()
     finally:
         conn.close()
@@ -185,9 +205,10 @@ def finish_task_run(
         next_id = None
         if next_objective:
             from app.config import DEFAULT_TASK_MODEL_CALLS
-            next_id = conn.execute("""INSERT INTO tasks(repo_path,objective,status,max_model_calls,thread_id)
-                SELECT repo_path,?,'active',?,thread_id FROM tasks WHERE id=?""",
-                (next_objective, DEFAULT_TASK_MODEL_CALLS, task_id)).lastrowid
+            initial_criteria = json.dumps([next_objective], ensure_ascii=False)
+            next_id = conn.execute("""INSERT INTO tasks(repo_path,objective,user_criteria,acceptance_criteria,status,max_model_calls,thread_id,permission_mode,model_profile)
+                SELECT repo_path,?,?,?,'active',?,thread_id,permission_mode,model_profile FROM tasks WHERE id=?""",
+                (next_objective, initial_criteria, initial_criteria, DEFAULT_TASK_MODEL_CALLS, task_id)).lastrowid
             conn.execute("UPDATE runs SET next_task_id=? WHERE id=?", (next_id,run_id))
             conn.execute("INSERT INTO events(task_id,kind,detail) VALUES(?,'goal_switch',?)",
                          (task_id, f"已建立同会话的新目标 #{next_id}"))

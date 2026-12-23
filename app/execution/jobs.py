@@ -21,7 +21,9 @@ class JobStopped(RuntimeError):
 def _read(stream, buffers, index):
     with stream:
         while chunk := stream.read1(16384):
-            buffers[index] = (buffers[index] + chunk)[-48000:]
+            buffers[index] += chunk
+            if len(buffers[index]) > 2_100_000:
+                buffers[index] = buffers[index][:1_000_000] + b"\n[output truncated]\n" + buffers[index][-1_000_000:]
 
 
 def _tail(buffers):
@@ -108,6 +110,8 @@ class Job:
                               exit_code=None)
         except Exception as exc:
             result = {"exit_code":None,"stderr":str(exc),"cancelled":isinstance(exc, JobStopped)}
+            if isinstance(exc, FileNotFoundError):
+                result["error_type"] = "file_not_found"
         finally:
             current_job.reset(token)
         self.status = ("cancelled" if result.get("cancelled") else "timed_out" if result.get("timed_out")

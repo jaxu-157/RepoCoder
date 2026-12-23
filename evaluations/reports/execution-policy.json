@@ -1,0 +1,113 @@
+{
+  "suite": "offline",
+  "python": "3.12.9",
+  "platform": "Windows",
+  "expected": 20,
+  "summary": {
+    "recorded": 20,
+    "errors": 0,
+    "passed": 20
+  },
+  "cases": [
+    {
+      "id": "recovery",
+      "test": "tests.test_execution_policy.Policies.test_recovery",
+      "status": "passed"
+    },
+    {
+      "id": "source",
+      "test": "tests.test_execution_policy.Policies.test_source",
+      "status": "passed"
+    },
+    {
+      "id": "replay_scope",
+      "test": "tests.test_execution_policy.Policies.test_replay_scope",
+      "status": "passed"
+    },
+    {
+      "id": "read_only_repair",
+      "test": "tests.test_execution_policy.Policies.test_read_only_repair",
+      "status": "passed"
+    },
+    {
+      "id": "tab",
+      "test": "tests.test_execution_policy.Policies.test_tab",
+      "status": "passed"
+    },
+    {
+      "id": "skill",
+      "test": "tests.test_execution_policy.Policies.test_skill",
+      "status": "passed"
+    },
+    {
+      "id": "workflow_experience",
+      "test": "tests.test_execution_policy.Policies.test_workflow_experience",
+      "status": "passed"
+    },
+    {
+      "id": "web_document",
+      "test": "tests.test_execution_policy.Policies.test_web_document",
+      "status": "passed"
+    },
+    {
+      "id": "citation_phases",
+      "test": "tests.test_execution_policy.Policies.test_citation_phases",
+      "status": "passed"
+    },
+    {
+      "id": "old_views_only",
+      "test": "tests.test_execution_policy.Policies.test_old_views_only",
+      "status": "passed"
+    },
+    {
+      "id": "discovery",
+      "test": "tests.test_execution_policy.Policies.test_discovery",
+      "status": "passed"
+    },
+    {
+      "id": "sharing",
+      "test": "tests.test_execution_policy.Policies.test_sharing",
+      "status": "passed"
+    },
+    {
+      "id": "self-test-repair",
+      "test": "tests.test_selftest.SelfTestFlow.test_real_failure_fix_and_freshness",
+      "status": "passed"
+    },
+    {
+      "id": "stale-evidence",
+      "test": "tests.test_harness.HarnessTests.test_assertions_require_fresh_results_and_actual_targets",
+      "status": "passed"
+    },
+    {
+      "id": "loop-control",
+      "test": "tests.test_harness.HarnessTests.test_real_graph_pauses_fourth_failed_read_but_accepts_an_alternative",
+      "status": "passed"
+    },
+    {
+      "id": "interrupted-write",
+      "test": "tests.test_harness.HarnessTests.test_interrupted_write_needs_readback",
+      "status": "passed"
+    },
+    {
+      "id": "resume",
+      "test": "tests.test_model_profiles.ModelProfiles.test_actual_agent_reopens_checkpoint_after_tool_and_pause",
+      "status": "passed"
+    },
+    {
+      "id": "context-compaction",
+      "test": "tests.test_context_window.ContextWindowTests.test_full_request_over_budget_triggers_another_compaction",
+      "status": "passed"
+    },
+    {
+      "id": "undo-conflict",
+      "test": "tests.test_workspace_knowledge.WorkspaceKnowledgeTests.test_real_turn_and_ui_undo_protect_local_edits",
+      "status": "passed"
+    },
+    {
+      "id": "browser-evidence",
+      "test": "tests.test_harness.HarnessTests.test_failed_navigation_cycle_and_healthy_todomvc",
+      "status": "passed"
+    }
+  ]
+}

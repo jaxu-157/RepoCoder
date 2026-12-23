@@ -1,5 +1,5 @@
-import json
 from langchain.messages import AIMessage,ToolMessage
+from app.agent.workflow.evidence import command_status, decoded
 
 
 def extract_tool_calls(messages: list) -> list[dict]:
@@ -18,18 +18,10 @@ def extract_tool_calls(messages: list) -> list[dict]:
             
             status = message.status
             if call["name"] == "run_command" and status == "success":
-                try:
-                    result = json.loads(message.content)
-                    if result.get("status") in ("queued","starting","running","stopping"):
-                        status = "pending"
-                    elif result.get("timed_out"):
-                        status = "timed_out"
-                    elif result.get("cancelled"):
-                        status = "cancelled"
-                    elif result.get("exit_code") != 0:
-                        status = "failed"
-                except (ValueError, TypeError, AttributeError):
-                    status = "error"
+                result = decoded(message.content)
+                outcome = command_status(result)
+                status = {"completed": "success", "unknown": "failed" if isinstance(result, dict)
+                          else "error"}.get(outcome, outcome)
             records.append({
                 "tool_call_id": message.tool_call_id,
                 "tool_name":call["name"],

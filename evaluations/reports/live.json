@@ -1,0 +1,231 @@
+{
+  "suite": "live",
+  "python": "3.12.9",
+  "platform": "Windows",
+  "expected": 2,
+  "max_calls": 6,
+  "output_limit": 512,
+  "summary": {
+    "recorded": 2,
+    "errors": 0,
+    "passed": 2,
+    "requests": 11,
+    "input_tokens": 20627,
+    "output_tokens": 1034,
+    "cached_tokens": 10112
+  },
+  "cases": [
+    {
+      "id": "invoice-replay",
+      "status": "passed",
+      "initial_public": "failed",
+      "prompt": "修复订单报表。支付回调可能重复，只有成功支付的记录才计入，按交易 id 去重，同一 id 取首次成功的金额，保留不同 id 的同额交易。不能修改输入和对外接口。 只修改业务源码，保留测试。可在一批中读取多个文件。使用 python -m unittest test_public 进行自测，单独一批执行。简短交付。",
+      "model": "deepseek-flash",
+      "mode": "off",
+      "tools": [
+        "code_search",
+        "list_files",
+        "read_file",
+        "replace_text",
+        "apply_edits",
+        "run_command"
+      ],
+      "trace": [
+        {
+          "tool": "read_file",
+          "status": "success",
+          "file": "test_public.py",
+          "exit_code": null
+        },
+        {
+          "tool": "list_files",
+          "status": "success",
+          "file": null,
+          "exit_code": null
+        },
+        {
+          "tool": "read_file",
+          "status": "success",
+          "file": "report.py",
+          "exit_code": null
+        },
+        {
+          "tool": "read_file",
+          "status": "success",
+          "file": "payments.py",
+          "exit_code": null
+        },
+        {
+          "tool": "apply_edits",
+          "status": "success",
+          "file": null,
+          "exit_code": null
+        },
+        {
+          "tool": "read_file",
+          "status": "success",
+          "file": "payments.py",
+          "exit_code": null
+        },
+        {
+          "tool": "run_command",
+          "status": "success",
+          "file": null,
+          "exit_code": 0
+        }
+      ],
+      "self_test": "passed",
+      "turn_end": "",
+      "usage": [
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 1696,
+          "output_tokens": 53,
+          "cached_tokens": 0,
+          "duration_ms": 812,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 1655,
+          "output_tokens": 70,
+          "cached_tokens": 1152,
+          "duration_ms": 547,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 1882,
+          "output_tokens": 144,
+          "cached_tokens": 1664,
+          "duration_ms": 672,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 2117,
+          "output_tokens": 40,
+          "cached_tokens": 384,
+          "duration_ms": 360,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 2282,
+          "output_tokens": 51,
+          "cached_tokens": 2048,
+          "duration_ms": 625,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 1428,
+          "output_tokens": 193,
+          "cached_tokens": 128,
+          "duration_ms": 1234,
+          "status": "ok"
+        }
+      ],
+      "exit_code": 0,
+      "verifier": "......\n----------------------------------------------------------------------\nRan 6 tests in 0.000s\n\nOK\n",
+      "patch": "--- a/payments.py\n+++ b/payments.py\n@@ -1,4 +1,6 @@\n def settled(rows):\n+    seen = set()\n     for row in rows:\n-        if row['status'] == 'paid':\n+        if row['status'] == 'paid' and row['id'] not in seen:\n+            seen.add(row['id'])\n             yield row\n",
+      "elapsed_seconds": 52.67
+    },
+    {
+      "id": "pagination",
+      "status": "passed",
+      "initial_public": "failed",
+      "prompt": "实现分页参数贯通。分页函数 page 和服务接口 list_items 都要接受可选参数 offset（默认 0），按原顺序跳过 offset 项再取 limit 项，负 offset 抛 ValueError，保留原有位置参数和默认值。 只修改业务源码，保留测试。可在一批中读取多个文件。使用 python -m unittest test_public 进行自测，单独一批执行。简短交付。",
+      "model": "deepseek-flash",
+      "mode": "off",
+      "tools": [
+        "code_search",
+        "list_files",
+        "read_file",
+        "replace_text",
+        "apply_edits",
+        "run_command"
+      ],
+      "trace": [
+        {
+          "tool": "read_file",
+          "status": "success",
+          "file": "service.py",
+          "exit_code": null
+        },
+        {
+          "tool": "read_file",
+          "status": "success",
+          "file": "test_public.py",
+          "exit_code": null
+        },
+        {
+          "tool": "read_file",
+          "status": "success",
+          "file": "paging.py",
+          "exit_code": null
+        },
+        {
+          "tool": "apply_edits",
+          "status": "success",
+          "file": null,
+          "exit_code": null
+        },
+        {
+          "tool": "run_command",
+          "status": "success",
+          "file": null,
+          "exit_code": 0
+        }
+      ],
+      "self_test": "passed",
+      "turn_end": "",
+      "usage": [
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 1725,
+          "output_tokens": 71,
+          "cached_tokens": 1152,
+          "duration_ms": 594,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 1746,
+          "output_tokens": 40,
+          "cached_tokens": 1152,
+          "duration_ms": 313,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 1834,
+          "output_tokens": 201,
+          "cached_tokens": 1664,
+          "duration_ms": 829,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 2106,
+          "output_tokens": 51,
+          "cached_tokens": 384,
+          "duration_ms": 500,
+          "status": "ok"
+        },
+        {
+          "served_model": "deepseek-flash",
+          "input_tokens": 2156,
+          "output_tokens": 120,
+          "cached_tokens": 384,
+          "duration_ms": 1187,
+          "status": "ok"
+        }
+      ],
+      "exit_code": 0,
+      "verifier": "......\n----------------------------------------------------------------------\nRan 6 tests in 0.000s\n\nOK\n",
+      "patch": "--- a/paging.py\n+++ b/paging.py\n@@ -1,2 +1,4 @@\n-def page(items, limit=2):\n-    return items[:limit]\n+def page(items, limit=2, offset=0):\n+    if offset < 0:\n+        raise ValueError('offset must be non-negative')\n+    return items[offset:offset + limit]\n--- a/service.py\n+++ b/service.py\n@@ -1,4 +1,4 @@\n from paging import page\n \n-def list_items(items, limit=2):\n-    return {'items': page(items, limit), 'total': len(items)}\n+def list_items(items, limit=2, offset=0):\n+    return {'items': page(items, limit, offset), 'total': len(items)}\n",
+      "elapsed_seconds": 50.19
+    }
+  ]
+}

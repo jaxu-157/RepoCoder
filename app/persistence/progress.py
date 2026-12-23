@@ -11,7 +11,7 @@ def live_task_state(task_id: int) -> dict:
         saved = saver.get_tuple(thread)
     state = saved.checkpoint["channel_values"] if saved else {}
     result = {name: state[name] for name in (
-        "plan", "acceptance_criteria", "model_calls", "next_action", "progress_summary"
+        "plan", "acceptance_criteria", "model_calls", "next_action", "progress_summary", "verification", "context_usage"
     ) if name in state}
     messages = state.get("messages", [])
     if messages and isinstance(messages[-1], AIMessage):

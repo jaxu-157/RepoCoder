@@ -12,7 +12,27 @@ SHARED_ROOT = store.TOOL_ROOT.parent / "shared_tools"
 
 
 def shared_tool_specs() -> list[dict]:
-    return store.load_tool_specs(SHARED_ROOT)
+    return [s for s in store.load_tool_specs(SHARED_ROOT)
+            if not (s["source_path"].parent/".disabled").exists()]
+
+
+def shared_catalog():
+    return [{"name":s["name"], "description":s["description"][:180],
+             "automatic":bool(s.get("automatic")),
+             "enabled":not (s["source_path"].parent/".disabled").exists()}
+            for s in store.load_tool_specs(SHARED_ROOT)]
+
+
+def set_enabled(name,enabled):
+    for s in store.load_tool_specs(SHARED_ROOT):
+        if s["name"]==name:
+            flag = s["source_path"].parent/".disabled"
+            if enabled:
+                flag.unlink(missing_ok=True)
+            else:
+                flag.touch()
+            return {"name":name,"enabled":enabled}
+    raise ValueError("未找到通用工具")
 
 
 def review_task_tool(task_id: int, name: str) -> dict:
@@ -66,7 +86,8 @@ def promote_task_tool(task_id: int, name: str, digest: str) -> str:
         package.mkdir()
         source = package / "tool.py"
         source.write_text(review["source"], encoding="utf-8", newline="")
-        store.run_tool_tests(source, review["tests"])
+        from app.persistence.db import get_task
+        store.run_tool_tests(source, review["tests"], get_task(task_id)["permission_mode"])
 
         manifest = {key: review[key] for key in ("name", "description", "parameters")}
         manifest["status"] = "active"

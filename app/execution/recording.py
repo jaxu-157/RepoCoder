@@ -22,28 +22,32 @@ class ApprovalPending:
 def _stream_and_record(graph, graph_input, context, config, run_id: int,
                        saved_ids: set[str]):
     from app.execution.jobs import drain
+    from app.execution.snapshots import capture
     from app.security.sandbox.resources import scope
+    from app.agent.context.artifacts import owner
+    context = replace(context, run_id=run_id)
+    owner_token = owner.set(context)
     identity = scope.set(f"task-{context.task_id}-run-{run_id}")
     token = current_run.set(run_id)
     try:
-        return _record(graph, graph_input, replace(context, run_id=run_id), config, run_id, saved_ids)
+        with capture(context.root, run_id, lazy=True):
+            try:
+                return _record(graph, graph_input, context, config, run_id, saved_ids)
+            except BaseException as error:
+                drain(run_id, cancel=not isinstance(error, ModelRequestTimeout)
+                      or bool(context.task_id and stop_requested(context.task_id)))
+                raise
     except ModelRequestTimeout as exc:
         if context.task_id is None:
             raise
         # Workers belong to this process. Do not cancel them on a model timeout.
         tid = context.task_id
-        if stop_requested(tid):
-            drain(run_id, cancel=True)
-            raise JobStopped("用户已停止执行，任务已暂停。") from exc
-        event(tid, "model_timeout", "模型请求超时，等待本轮已提交的作业结束，仍可暂停或延时。")
-        drain(run_id)
+        event(tid, "model_timeout", "模型请求超时，本轮已提交的作业已结束。")
         if stop_requested(tid):
             raise JobStopped("用户已停止执行，任务已暂停。") from exc
         raise JobStopped("模型请求超时，执行已暂停。已保留当前进度和作业记录，可继续核对结果。") from exc
-    except BaseException:
-        drain(run_id, cancel=True)
-        raise
     finally:
+        owner.reset(owner_token)
         scope.reset(identity)
         current_run.reset(token)
 
@@ -113,4 +117,23 @@ def _record(graph, graph_input, context, config, run_id, saved_ids):
         return ApprovalPending(run_id, request, context.task_id)
     if final_state is None:
         raise RuntimeError("Agent 没有返回状态")
+    if final_state.get("decision") == "completed":
+        from app.agent.context.memory import learn
+        from app.persistence.db import get_tool_calls
+        records = get_tool_calls(run_id)
+        learn(context.root,run_id,records)
+        if context.task_id and not context.readonly:
+            import logging
+            from app.computer import experience
+            from app.tools.dynamic import reuse
+            try:
+                experience.learn(context.objective+" "+final_state.get("turn_request",""),
+                                 records,set(final_state.get("evidence_ids",[])))
+            except Exception:
+                logging.exception("桌面经验未保存")
+            if not context.external_files:
+                try:
+                    reuse.learn(context.task_id,records)
+                except Exception:
+                    logging.exception("可复用工具评估未完成")
     return final_state

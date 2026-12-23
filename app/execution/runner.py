@@ -3,15 +3,18 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from dataclasses import dataclass, replace
 from contextlib import closing, contextmanager
+import re
 import sqlite3
 
 from app.agent.context import WorkspaceContext
+from app.agent.profiles import resolve, profiles
 from app.execution.jobs import JobStopped
 from app.execution.recording import ApprovalPending, _stream_and_record
-from app.integrations.mcp import load_mcp_catalog
+from app.integrations.mcp import load_mcp_catalog, mcp_run, with_desktop
 from app.config import DEFAULT_TASK_MODEL_CALLS
 from app.security.external_files import grant_external_files, restore_external_files
 from app.agent.workflow.graph import build_workflow
+from app.agent.workflow.recovery import recover_pending_tools
 from app.workspace import resolve_workspace
 from app.persistence.trace import extract_tool_calls
 from app.persistence.storage import trusted_database
@@ -25,17 +28,45 @@ from app.persistence.db import (
 CHECKPOINT_DB = trusted_database("checkpoints.db")
 
 
+def _answer_with_verification(answer: str, state: dict) -> str:
+    if state.get("decision") not in {"waiting", "budget_limited", "blocked"}:
+        return answer
+    gaps = [v for v in state.get("verification", []) if v["status"] != "passed"]
+    if not gaps:
+        note = state.get("next_action","")
+        return note+"\n\n"+answer if note.startswith("验收格式无效") else answer
+    failed = [v for v in gaps if v["status"]=="failed"]
+    unknown = len(gaps)-len(failed)
+    parts = []
+    if failed:
+        parts.append(f"{len(failed)} 项未通过")
+    if unknown:
+        parts.append(f"{unknown} 项证据不足，尚未确认")
+    first = (failed or gaps)[0]
+    return ("验收待核对（"+"，".join(parts)+"）\n"+
+            f"{first['criterion'][:200]}：{first['reason'][:300]}\n\n执行记录（尚未全部验收）\n"+answer)
+
+
 def _context_with_mcp(context: WorkspaceContext) -> WorkspaceContext:
-    catalog = load_mcp_catalog(context.root)
+    catalog = with_desktop(load_mcp_catalog(context.root), context)
     return replace(context, mcp_tools=catalog.tools,
                    mcp_policies=catalog.policies,
                    mcp_fingerprint=catalog.fingerprint,
                    mcp_unavailable=catalog.unavailable)
 
 
+def _model_selection(selection):
+    available = profiles()
+    if not available and not selection:
+        return ""
+    return resolve(selection, available=available).selection
+
+
+@mcp_run()
 def run_agent(
     question: str, repo_path: str, external_files: list[dict] | None = None,
-    *, on_run_started=None, thread_id=None,
+    *, on_run_started=None, thread_id=None, permission_mode: str = "ask",
+    model_profile: str = "",
 ) -> str | ApprovalPending:
     if not question.strip():
         raise ValueError("问题不能为空")
@@ -44,12 +75,14 @@ def run_agent(
     grants = grant_external_files(root, external_files)
     context = _context_with_mcp(WorkspaceContext(
         root=root, objective=question, external_files=grants,
+        permission_mode=permission_mode,
     ))
     if thread_id is not None:
         from app.persistence.threads import recent
         context = replace(context,thread_history=tuple(recent(thread_id)))
     run_id = start_run(str(root), question,thread_id=thread_id,
-                       external_files=[grant.as_record() for grant in grants])
+                       external_files=[grant.as_record() for grant in grants],
+                       permission_mode=permission_mode, model_profile=_model_selection(model_profile))
     if on_run_started:
         on_run_started(run_id)
 
@@ -106,6 +139,7 @@ def _task_execution(task_id: int, role="executor", *, probe=False, wait=0.2):
         yield
 
 
+@mcp_run()
 def _run_task_turn(task_id: int, instruction: str | None, *, mode="execute",
                    on_run_started) -> str | ApprovalPending | GoalSwitch:
     from app.persistence.coordination import inbox, pending_through
@@ -125,6 +159,7 @@ def _run_task_turn(task_id: int, instruction: str | None, *, mode="execute",
     context = _context_with_mcp(WorkspaceContext(
         root=root, max_model_calls=task["max_model_calls"],
         objective=task["objective"], task_id=task_id, external_files=grants,
+        permission_mode=task["permission_mode"],
     ))
     config = {
         "configurable": {"thread_id": f"task-{task_id}"},
@@ -134,6 +169,8 @@ def _run_task_turn(task_id: int, instruction: str | None, *, mode="execute",
     with SqliteSaver.from_conn_string(str(CHECKPOINT_DB)) as checkpointer:
         task_graph = build_workflow(checkpointer=checkpointer)
         snapshot = task_graph.get_state(config)
+        if recover_pending_tools(task_graph, config, snapshot):
+            snapshot = task_graph.get_state(config)
         previous_state = snapshot.values
         previous_calls = int(previous_state.get("model_calls", task["model_calls_used"] - task.get("child_calls", 0)))
 
@@ -143,7 +180,7 @@ def _run_task_turn(task_id: int, instruction: str | None, *, mode="execute",
         if task["status"] in ("completed", "blocked") and not instruction and not snapshot.next:
             raise ValueError("任务已结束；请输入新的修改意见以继续同一任务")
 
-        if previous_calls + task.get("child_calls", 0) >= task["max_model_calls"]:
+        if task["max_model_calls"] and previous_calls + task.get("child_calls", 0) >= task["max_model_calls"]:
             raise ValueError("任务预算已用尽，请先提高 max_model_calls")
 
         checkpoint_records = extract_tool_calls(previous_state.get("messages", []))
@@ -172,10 +209,11 @@ def _run_task_turn(task_id: int, instruction: str | None, *, mode="execute",
         inputs = [HumanMessage(content=question)]
         graph_input = {
             "messages": inputs, "turn_request": question, "turn_end": "",
-            "prior_goal": prior_goal,
+            "prior_goal": prior_goal, "verification": [],
             "can_change_goal": bool(instruction and instruction != "处理排队的用户指令。"),
             "defer_through": pending_through(task_id) if parked else 0,
-            "review_stalls": 0, "tool_format_errors": 0, "decision":"continue","next_action":"",
+            "citation_phase": "", "citation_retries": 0, "recovery_attempts": 0, "recovery_bans": [], "review_stalls": 0, "review_digest":"", "tool_format_errors": 0, "decision":"continue","next_action":"",
+            "self_test_retries":0, "self_test":{},
             "received_ids":[], "approval_request":{}, "approved_actions":{},
             "task_mode": True, "model_calls":previous_calls,
         }
@@ -186,6 +224,7 @@ def _run_task_turn(task_id: int, instruction: str | None, *, mode="execute",
                 "user_criteria":criteria, "derived_criteria":[],
                 "acceptance_criteria": criteria if task["status"] in ("completed","blocked") else task["acceptance_criteria"],
                 "plan":[], "progress_summary":"", "evidence_ids":[],
+                "evidence_start": len(previous_state.get("messages", [])),
             })
         # Resume only a failed model step. A fresh user request supersedes it.
         if not instruction and task["status"] == "paused" and snapshot.next in {("review",), ("model",)}:
@@ -228,6 +267,7 @@ def _run_task_turn(task_id: int, instruction: str | None, *, mode="execute",
                 draft = get_run(run_id).get("draft_answer")
                 if draft and draft != answer and len(draft) > len(answer):
                     answer = draft
+            answer = _answer_with_verification(answer, final_state)
             calls_this_run = final_state["model_calls"] - previous_calls
             next_id = finish_task_run(
                 run_id=run_id,
@@ -264,6 +304,7 @@ def resume_approval(run_id: int, approved: bool) -> str | ApprovalPending:
     return _resume_approval(record, approved)
 
 
+@mcp_run()
 def _resume_approval(record: dict, approved: bool) -> str | ApprovalPending:
     run_id = record["id"]
     if record["status"] != "awaiting_approval":
@@ -273,6 +314,7 @@ def _resume_approval(record: dict, approved: bool) -> str | ApprovalPending:
     if task_id is None:
         context = _context_with_mcp(WorkspaceContext(
             root=root, objective=record["question"],
+            permission_mode=record["permission_mode"],
             external_files=restore_external_files(record["external_files"]),
         ))
         from app.persistence.threads import recent
@@ -285,6 +327,7 @@ def _resume_approval(record: dict, approved: bool) -> str | ApprovalPending:
             root=root, objective=task["objective"], task_id=task_id,
             max_model_calls=task["max_model_calls"], initial_calls=record["start_model_calls"],
             external_files=restore_external_files(task["external_files"]),
+            permission_mode=record["permission_mode"],
         ))
         thread_id = f"task-{task_id}"
         recursion_limit = max(100000, 4 * task["max_model_calls"] + 10)
@@ -312,7 +355,7 @@ def _resume_approval(record: dict, approved: bool) -> str | ApprovalPending:
             last_message = outcome["messages"][-1]
             if not isinstance(last_message, AIMessage) or last_message.tool_calls:
                 raise RuntimeError("本次运行没有产生最终回复")
-            answer = str(last_message.content)
+            answer = _answer_with_verification(str(last_message.content), outcome)
             if task_id is None:
                 finish_run(run_id, answer, outcome["model_calls"])
             else:
@@ -329,15 +372,16 @@ def _resume_approval(record: dict, approved: bool) -> str | ApprovalPending:
         except Exception as error:
             fail_run(run_id, str(error), paused=isinstance(error, JobStopped))
             raise
-        
-        
+
+
 def start_task(
     repo_path: str,
     objective: str,
     max_model_calls: int = DEFAULT_TASK_MODEL_CALLS,
     user_criteria: list[str] | None = None,
     external_files: list[dict] | None = None,
-    *, thread_id: int | None = None,
+    *, thread_id: int | None = None, permission_mode: str = "ask",
+    model_profile: str = "",
 ) -> int:
     root = resolve_workspace(repo_path)
     grants = grant_external_files(root, external_files)
@@ -345,7 +389,38 @@ def start_task(
         str(root), objective, max_model_calls,
         acceptance_criteria=user_criteria, thread_id=thread_id,
         external_files=[grant.as_record() for grant in grants],
+        permission_mode=permission_mode,
+        model_profile=_model_selection(model_profile),
     )
+
+
+def change_task_model(task_id, selection):
+    from app.persistence.coordination import connection
+    from app.persistence.history import run_history
+
+    choice = resolve(selection).selection
+    get_task(task_id)
+    with _task_execution(task_id, probe=True), _task_execution(task_id, "supervisor", probe=True):
+        if any(r["status"] == "awaiting_approval" for r in run_history(task_id)):
+            raise ValueError("请先处理待审批操作，再切换模型")
+        with connection(write=True) as conn:
+            conn.execute("UPDATE tasks SET model_profile=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                         (choice, task_id))
+    return get_task(task_id)
+
+
+def change_task_permissions(task_id: int, permission_mode: str) -> dict:
+    """Change permissions only between execution turns, across CLI and GUI."""
+    from app.security.permissions import validate
+    from app.persistence.history import run_history
+
+    validate(permission_mode)
+    with _task_execution(task_id, probe=True):
+        if any(run["status"] == "awaiting_approval" for run in run_history(task_id)):
+            raise ValueError("请先处理待审批操作，再切换权限")
+        from app.persistence.db import set_task_permission_mode
+        set_task_permission_mode(task_id, permission_mode)
+        return get_task(task_id)
 
 
 def add_task_external_files(task_id: int, files: list[dict], *,

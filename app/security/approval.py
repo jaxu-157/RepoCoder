@@ -47,7 +47,13 @@ def require_approval(runtime, tool_name: str) -> None:
 
 def classify_call(call: dict, context=None) -> str:
     name, args = call["name"], call["args"]
+    if getattr(context, "permission_mode", "ask") == "full" and not getattr(context, "readonly", False):
+        if name in {"run_command", "install_dependency"}:
+            return "allow" if name != "install_dependency" or valid_package_spec(args.get("package")) else "deny"
     if name.startswith("mcp_"):
+        if name.startswith("mcp_desktop_") and (getattr(context, "permission_mode", None) != "full"
+                                                or getattr(context, "readonly", False)):
+            return "deny"
         policy = (getattr(context, "mcp_policies", None) or {}).get(name)
         if policy is None:
             return "deny"
@@ -139,8 +145,9 @@ def _review_mcp_action(call: dict, policy: dict, objective: str,
 def check_approvals(state: dict, runtime) -> dict:
     calls = last_calls(state)
     if len(calls) > 1 and any(
-        call["name"] == "install_dependency" or
-        (call["name"] == "run_command" and call["args"].get("host_access")) or
+        (getattr(runtime.context, "permission_mode", "ask") != "full" and (
+            call["name"] == "install_dependency" or
+            (call["name"] == "run_command" and call["args"].get("host_access")))) or
         classify_call(call, runtime.context) in {"human", "auto_review_mcp"}
         for call in calls
     ):

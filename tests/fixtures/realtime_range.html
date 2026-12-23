@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RepoCoder 实时控制靶场</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #0b1120;
+      color: #f8fafc;
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      user-select: none;
+    }
+    .panel {
+      width: 820px;
+      padding: 16px;
+      border-radius: 14px;
+      background: #111827;
+      border: 1px solid #334155;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .hud {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .stats {
+      display: flex;
+      gap: 18px;
+      align-items: center;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #1e293b;
+      border: 1px solid #475569;
+      font-size: 14px;
+    }
+    .badge.win { background: #064e3b; border-color: #10b981; color: #a7f3d0; }
+    .badge.lose { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      padding: 6px 14px;
+      border-radius: 8px;
+      border: 1px solid #38bdf8;
+      background: #0284c7;
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #0369a1; }
+    button.secondary {
+      border-color: #475569;
+      background: #1e293b;
+      color: #e2e8f0;
+    }
+    button.secondary.active {
+      border-color: #facc15;
+      color: #facc15;
+    }
+    canvas {
+      display: block;
+      width: 788px;
+      height: 500px;
+      border-radius: 10px;
+      background: #0f172a;
+      border: 2px solid #334155;
+    }
+    .footer {
+      margin-top: 10px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      color: #94a3b8;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="hud">
+      <div class="stats">
+        <span id="status" class="badge">状态: 待机</span>
+        <span id="score">得分: 0 / 10</span>
+        <span id="misses">漏接: 0 / 3</span>
+        <span id="timer">用时: 0.0s</span>
+      </div>
+      <div class="controls">
+        <button id="modeNormal" class="secondary active" type="button">标准速度</button>
+        <button id="modeFast" class="secondary" type="button">快速模式</button>
+        <button id="startBtn" type="button">开始游戏</button>
+      </div>
+    </div>
+    <canvas id="arena" width="788" height="500"></canvas>
+    <div class="footer">
+      <span>操作：方向键 ← / →（或 A / D）移动蓝色挡板接住黄色下落球，Space 开始/重开</span>
+      <span>通关条件：接住 10 球且漏接少于 3 次</span>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("arena");
+    const ctx = canvas.getContext("2d");
+    const statusEl = document.getElementById("status");
+    const scoreEl = document.getElementById("score");
+    const missesEl = document.getElementById("misses");
+    const timerEl = document.getElementById("timer");
+    const startBtn = document.getElementById("startBtn");
+    const modeNormal = document.getElementById("modeNormal");
+    const modeFast = document.getElementById("modeFast");
+
+    const W = canvas.width;
+    const H = canvas.height;
+    const TARGET_SCORE = 10;
+    const MAX_MISSES = 3;
+
+    const paddle = { w: 120, h: 18, x: (W - 120) / 2, y: H - 36, speed: 540 };
+    const ball = { x: W / 2, y: 40, r: 16, vx: 0, vy: 210 };
+
+    let state = "idle"; // idle | running | win | lose
+    let fastMode = false;
+    let score = 0;
+    let misses = 0;
+    let startedAt = 0;
+    let elapsed = 0;
+    let lastTs = 0;
+    const keys = { left: false, right: false };
+
+    function setSpeedMode(fast) {
+      fastMode = fast;
+      modeNormal.classList.toggle("active", !fast);
+      modeFast.classList.toggle("active", fast);
+    }
+
+    function spawnBall() {
+      const margin = 56;
+      ball.x = margin + Math.random() * (W - margin * 2);
+      ball.y = 32;
+      const baseVy = fastMode ? 290 : 195;
+      const bonus = Math.min(110, score * (fastMode ? 14 : 9));
+      ball.vy = baseVy + bonus;
+      ball.vx = fastMode ? (Math.random() - 0.5) * 160 : (Math.random() - 0.5) * 70;
+    }
+
+    function updateHud() {
+      const label = {
+        idle: "状态: 待机",
+        running: "状态: 进行中",
+        win: "状态: 已通关",
+        lose: "状态: 失败",
+      }[state];
+      statusEl.textContent = label;
+      statusEl.className = "badge" + (state === "win" ? " win" : state === "lose" ? " lose" : "");
+      scoreEl.textContent = `得分: ${score} / ${TARGET_SCORE}`;
+      missesEl.textContent = `漏接: ${misses} / ${MAX_MISSES}`;
+      timerEl.textContent = `用时: ${elapsed.toFixed(1)}s`;
+    }
+
+    function startGame() {
+      score = 0;
+      misses = 0;
+      elapsed = 0;
+      paddle.x = (W - paddle.w) / 2;
+      state = "running";
+      startedAt = performance.now();
+      spawnBall();
+      updateHud();
+    }
+
+    function draw() {
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, W, H);
+
+      // Draw subtle lane guide lines
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      for (let x = 100; x < W; x += 100) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+
+      // Draw paddle (bright cyan RGB 56, 189, 248)
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect(Math.round(paddle.x), Math.round(paddle.y), paddle.w, paddle.h);
+
+      // Draw ball (bright yellow RGB 250, 204, 21)
+      if (state === "running" || state === "idle") {
+        ctx.fillStyle = "#facc15";
+        ctx.beginPath();
+        ctx.arc(Math.round(ball.x), Math.round(ball.y), ball.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (state !== "running") {
+        if (state === "idle") {
+          ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+          ctx.fillRect(W / 2 - 250, H / 2 - 36, 500, 56);
+          ctx.strokeStyle = "#38bdf8";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(W / 2 - 250, H / 2 - 36, 500, 56);
+        } else {
+          ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+          ctx.fillRect(0, 0, W, H);
+        }
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "bold 24px 'Microsoft YaHei UI', sans-serif";
+        ctx.textAlign = "center";
+        const msg =
+          state === "win" ? `通关成功！得分 ${score}，用时 ${elapsed.toFixed(1)}s` :
+          state === "lose" ? `挑战失败（漏接 ${misses} 次），得分 ${score}` :
+          "按 Space 或点击「开始游戏」开始";
+        ctx.fillText(msg, W / 2, H / 2);
+      }
+    }
+
+    function step(ts) {
+      if (!lastTs) lastTs = ts;
+      const dt = Math.min(0.05, (ts - lastTs) / 1000);
+      lastTs = ts;
+
+      if (state === "running") {
+        elapsed = (ts - startedAt) / 1000;
+        const dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+        paddle.x = Math.max(0, Math.min(W - paddle.w, paddle.x + dir * paddle.speed * dt));
+
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+
+        if (ball.x - ball.r <= 0) {
+          ball.x = ball.r;
+          ball.vx = Math.abs(ball.vx);
+        } else if (ball.x + ball.r >= W) {
+          ball.x = W - ball.r;
+          ball.vx = -Math.abs(ball.vx);
+        }
+
+        // Collision with paddle
+        if (
+          ball.y + ball.r >= paddle.y &&
+          ball.y - ball.r <= paddle.y + paddle.h &&
+          ball.x + ball.r >= paddle.x &&
+          ball.x - ball.r <= paddle.x + paddle.w
+        ) {
+          score += 1;
+          if (score >= TARGET_SCORE) {
+            state = "win";
+          } else {
+            spawnBall();
+          }
+        } else if (ball.y - ball.r > H) {
+          misses += 1;
+          if (misses >= MAX_MISSES) {
+            state = "lose";
+          } else {
+            spawnBall();
+          }
+        }
+        updateHud();
+      }
+
+      draw();
+      requestAnimationFrame(step);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") {
+        keys.left = true;
+        e.preventDefault();
+      } else if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") {
+        keys.right = true;
+        e.preventDefault();
+      } else if (e.key === " " || e.key === "Enter") {
+        if (state !== "running") {
+          startGame();
+          e.preventDefault();
+        }
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") keys.left = false;
+      if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") keys.right = false;
+    });
+
+    startBtn.addEventListener("click", () => {
+      startBtn.blur();
+      startGame();
+    });
+    modeNormal.addEventListener("click", () => { modeNormal.blur(); setSpeedMode(false); });
+    modeFast.addEventListener("click", () => { modeFast.blur(); setSpeedMode(true); });
+
+    updateHud();
+    requestAnimationFrame(step);
+  </script>
+</body>
+</html>

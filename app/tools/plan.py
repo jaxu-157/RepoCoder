@@ -3,14 +3,26 @@ from typing import Literal
 from langchain.messages import ToolMessage
 from langchain.tools import ToolRuntime, tool
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, AliasChoices
 
 from app.agent.context import WorkspaceContext
 
 
 class PlanStep(BaseModel):
-    step: str = Field(description="具体、可检查的工作步骤")
+    step: str = Field(validation_alias=AliasChoices("step","description"),description="具体、可检查的工作步骤")
     status: Literal["pending", "in_progress", "completed"]
+
+
+class InitialPlan(BaseModel):
+    plan: list[PlanStep]
+    criteria: list[str] = Field(min_length=1, description="首次计划必须列出可核对的验收项")
+    explanation: str = ""
+
+
+def initial_schema(tools):
+    """Advertise the first-call contract without changing the runtime tool."""
+    return [t.model_copy(update={"args_schema": InitialPlan}) if t.name=="update_plan" else t
+            for t in tools]
 
 
 @tool("update_plan")
@@ -20,7 +32,7 @@ def update_plan_tool(
     criteria: list[str] | None = None,
     explanation: str = "",
 ) -> Command:
-    """长任务中，在阅读资料后建立或更新计划。criteria 只列达成用户目标必需的补充验收项，传入时整体替换，空列表清除补充项，省略时保留原有项。用户给定的验收要求始终保留。"""
+    """长任务中，在阅读资料后建立或更新计划。首次须有验收项，无已有要求时必传 criteria。criteria 只列达成用户目标必需的补充验收项，传入时整体替换，空列表清除补充项，省略时保留原有项。用户给定的验收要求始终保留。"""
     state = runtime.state
     if not state.get("task_mode", False):
         raise ValueError("update_plan 只能用于长任务")

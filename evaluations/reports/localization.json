@@ -1,0 +1,264 @@
+{
+  "suite": "localization",
+  "python": "3.12.9",
+  "platform": "Windows",
+  "expected": 10,
+  "dataset": "czlll/Loc-Bench_V1",
+  "revision": "c44cf3b74e07ca642cec841b471a9939907c12a7",
+  "summary": {
+    "recorded": 10,
+    "errors": 0,
+    "scored": 10,
+    "hits": 3,
+    "mean_recall": 0.18333333333333332
+  },
+  "cases": [
+    {
+      "id": "UXARRAY__uxarray-1117",
+      "row": 0,
+      "base": "fe4cae1311db7fb21187b505e06018334a015c48",
+      "status": "hit",
+      "top5": [
+        "docs/contributing.rst",
+        "uxarray/grid/grid.py",
+        "uxarray/grid/coordinates.py"
+      ],
+      "gold": [
+        "uxarray/grid/connectivity.py",
+        "uxarray/grid/coordinates.py"
+      ],
+      "recall": 0.5,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 2080
+    },
+    {
+      "id": "ultralytics__ultralytics-17810",
+      "row": 1,
+      "base": "d8c43874ae830a36d2adeac4a44a8ce5697e972c",
+      "status": "miss",
+      "top5": [
+        ".github/ISSUE_TEMPLATE/bug-report.yml",
+        ".github/workflows/format.yml",
+        "docs/en/integrations/tensorrt.md",
+        "docs/en/guides/isolating-segmentation-objects.md",
+        "docs/en/yolov5/tutorials/test_time_augmentation.md"
+      ],
+      "gold": [
+        "ultralytics/utils/ops.py"
+      ],
+      "recall": 0.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 9750
+    },
+    {
+      "id": "avantifellows__quiz-backend-84",
+      "row": 5,
+      "base": "f970b54634a9a9ba000aaf76d05338a5d77b0d60",
+      "status": "miss",
+      "top5": [
+        "app/scripts/find_and_replace_some_text_in_all_quizzes.py",
+        "app/scripts/update_specific_user_ids.py",
+        "app/routers/quizzes.py",
+        ".github/workflows/deploy_to_prod.yml",
+        ".github/workflows/deploy_to_staging.yml"
+      ],
+      "gold": [
+        "app/models.py",
+        "app/routers/session_answers.py",
+        "app/routers/sessions.py"
+      ],
+      "recall": 0.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 193
+    },
+    {
+      "id": "rwth-i6__sisyphus-191",
+      "row": 7,
+      "base": "a5ddfaa5257beafb5fdce28d96e6ae1e574ee9fe",
+      "status": "miss",
+      "top5": [
+        "sisyphus/global_settings.py",
+        "docs/introduction.rst",
+        "docs/structure.rst",
+        "sisyphus/shortcuts.py",
+        "sisyphus/worker.py"
+      ],
+      "gold": [
+        "sisyphus/aws_batch_engine.py",
+        "sisyphus/load_sharing_facility_engine.py",
+        "sisyphus/simple_linux_utility_for_resource_management_engine.py",
+        "sisyphus/son_of_grid_engine.py"
+      ],
+      "recall": 0.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 1038
+    },
+    {
+      "id": "sopel-irc__sopel-2285",
+      "row": 13,
+      "base": "51300a1ab854d6ec82d90df1bc876188c03335ff",
+      "status": "miss",
+      "top5": [
+        ".github/ISSUE_TEMPLATE/feature_request.yml",
+        "README.rst",
+        "CONTRIBUTING.md",
+        "NEWS.spec.md",
+        "sopel/cli/run.py"
+      ],
+      "gold": [
+        "pyproject.toml",
+        "sopel/builtins/url.py"
+      ],
+      "recall": 0.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 3306
+    },
+    {
+      "id": "gammasim__simtools-1183",
+      "row": 17,
+      "base": "5dcc802561e21122783af829aede24c0a411b4a2",
+      "status": "hit",
+      "top5": [
+        "simtools/model/model_parameter.py",
+        "simtools/db/db_handler.py",
+        "simtools/model/array_model.py",
+        "tests/resources/benn_ellison_spectrum_for_testing.txt",
+        "tests/unit_tests/model/test_site_model.py"
+      ],
+      "gold": [
+        "simtools/applications/db_get_parameter_from_db.py",
+        "simtools/db/db_array_elements.py",
+        "simtools/db/db_handler.py"
+      ],
+      "recall": 0.3333333333333333,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 5838
+    },
+    {
+      "id": "gitpython-developers__GitPython-1636",
+      "row": 25,
+      "base": "e19abe75bbd7d766d7f06171c6524431e4653545",
+      "status": "miss",
+      "top5": [
+        "SECURITY.md",
+        "README.md",
+        ".github/workflows/pythonpackage.yml",
+        "doc/source/changes.rst",
+        "doc/source/intro.rst"
+      ],
+      "gold": [
+        "git/cmd.py"
+      ],
+      "recall": 0.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 1527
+    },
+    {
+      "id": "huggingface__optimum-benchmark-266",
+      "row": 26,
+      "base": "1992de306378f7d5848d36ddc73f15ba711c8d70",
+      "status": "miss",
+      "top5": [
+        "README.md",
+        "tests/test_api.py",
+        "examples/vllm_llama.yaml",
+        "examples/trt_llama.yaml",
+        "examples/pytorch_llama.py"
+      ],
+      "gold": [
+        "optimum_benchmark/trackers/latency.py"
+      ],
+      "recall": 0.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 2218
+    },
+    {
+      "id": "micropython__micropython-lib-947",
+      "row": 32,
+      "base": "e4cf09527bce7569f5db742cf6ae9db68d50c6a9",
+      "status": "miss",
+      "top5": [
+        "python-stdlib/heapq/heapq.py",
+        "micropython/umqtt.robust/README.rst",
+        "micropython/umqtt.simple/README.rst",
+        "CONTRIBUTING.md",
+        "unix-ffi/timeit/timeit.py"
+      ],
+      "gold": [
+        "python-ecosys/requests/requests/__init__.py"
+      ],
+      "recall": 0.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 6417
+    },
+    {
+      "id": "aiortc__aiortc-795",
+      "row": 42,
+      "base": "f4e3049875142a18fe32ad5f2c052b84a3112e30",
+      "status": "hit",
+      "top5": [
+        "src/aiortc/rtcsctptransport.py",
+        "examples/server/README.rst",
+        "docs/contributing.rst",
+        "examples/datachannel-filexfer/README.rst",
+        "examples/datachannel-vpn/README.rst"
+      ],
+      "gold": [
+        "src/aiortc/rtcsctptransport.py"
+      ],
+      "recall": 1.0,
+      "limited": false,
+      "channels": [
+        "lexical",
+        "symbol",
+        "lsa"
+      ],
+      "milliseconds": 1575
+    }
+  ]
+}

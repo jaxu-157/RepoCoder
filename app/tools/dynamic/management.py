@@ -67,5 +67,6 @@ def activate_task_tool_draft_tool(
     runtime: ToolRuntime[WorkspaceContext],
 ) -> str:
     """运行工具草稿的全部测试；通过后启用，失败时保持草稿。请先保存测试，再单独调用。"""
-    passed = activate_tool_draft(_task_id(runtime), name)
+    passed = activate_tool_draft(_task_id(runtime), name,
+                                 "ask" if runtime.context.readonly else runtime.context.permission_mode)
     return f"工具 {name} 的 {passed} 个测试全部通过，已启用。下一轮即可调用。"

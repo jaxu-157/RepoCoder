@@ -7,9 +7,13 @@ import logging
 import os
 import re
 import tomllib
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
+
+from anyio.from_thread import start_blocking_portal
 
 from langchain.tools import ToolRuntime
 from langchain_core.tools import StructuredTool
@@ -94,22 +98,115 @@ def _target(server: dict, root: Path):
     }}}
 
 
-async def _discover(target):
+_run_stack: ContextVar[ExitStack | None] = ContextVar("mcp_run_stack", default=None)
+_desktop = ContextVar("active_desktop", default=None)
+
+
+def active_desktop():
+    return _desktop.get()
+
+
+def desktop_interruption():
+    desk = _desktop.get()
+    if not desk:
+        return ""
+    # Wait only at a graph boundary, never with keys held or a tool lock acquired.
+    while desk.paused.is_set() and not desk.stop.wait(.1):
+        if desk.child_cancel.is_set():
+            return "桌面子任务已中断，等待用户继续"
+        if not desk.task_thread or not desk.task_thread.is_alive():
+            desk.interrupt("control_channel_error", hard=True)
+    return desk.reason if desk.stop.is_set() else ""
+
+
+def desktop_status():
+    desk=_desktop.get()
+    if desk and desk.delegate is not None:
+        return f"桌面由子 Agent #{desk.delegate} 独占。可并行处理其他工作，用 wait_agent 回收其结果。"
+    if desk and desk.needs_observation:
+        return "桌面刚从用户接管中恢复。旧批次已取消，先切回目标并重新观察实际进度，禁止盲目重放。"
+    if not desk or not desk.jobs.id:
+        return ""
+    state=desk.jobs.snapshot()
+    # Only host-generated event types enter system context. Visual text stays in tool messages.
+    return (f"后台桌面任务 {state['job']} 当前 {state['status']}，事件序号 {state['cursor']}，"
+            f"最近事件 {[e['kind'] for e in state['events'][-3:]]}。用 controller status 获取详情。")
+
+
+def desktop_review(decision,records,accepted):
+    desk=_desktop.get()
+    if not desk or not desk.thread:
+        return decision
+    if desktop_interruption():
+        return "paused"
+    if desk.jobs.active() or ((desk.needs_observation or desk.pending_readback) and decision=="completed"):
+        return "continue"
+    if decision in ("completed","blocked"):
+        verified=any(r["tool_name"]=="mcp_desktop_observe" and r["tool_call_id"] in accepted for r in records)
+        if verified or decision=="blocked":
+            desk.journal.finish(verified and decision=="completed")
+    return decision
+
+
+@contextmanager
+def mcp_run():
+    """Keep MCP connections alive until this synchronous run returns or raises."""
+    with ExitStack() as stack:
+        token = _run_stack.set(stack)
+        session = _desktop.set(None)
+        try:
+            yield
+        finally:
+            _desktop.reset(session)
+            _run_stack.reset(token)
+
+
+async def _discover(target, connections):
     from langchain.mcp import MCPAdapter
 
-    async def connect_and_list():
-        async with MCPAdapter(target) as adapter:
-            return await adapter.list_tools()
-
-    return await asyncio.wait_for(connect_and_list(), timeout=60)
+    adapter = await connections.enter_async_context(MCPAdapter(target))
+    return await adapter.list_tools()
 
 
-def _proxy(remote, name: str, description: str) -> StructuredTool:
+@asynccontextmanager
+async def _session(target):
+    # Enter and exit on the same task. Only discovery has a 60-second deadline.
+    async with AsyncExitStack() as connections:
+        async with asyncio.timeout(60):
+            tools = await _discover(target, connections)
+        yield tools
+
+
+async def _inspect_tools(target):
+    async with _session(target) as tools:
+        return tools
+
+
+def _proxy(remote, name: str, description: str, portal, desk=None) -> StructuredTool:
     def call(runtime: ToolRuntime[WorkspaceContext], **arguments):
+        if name.startswith("mcp_desktop_") and not desktop_enabled(runtime.context):
+            raise PermissionError("桌面工具仅允许完全访问模式")
         require_approval(runtime, name)
         request = {"type": "tool_call", "name": remote.name,
                    "args": arguments, "id": runtime.tool_call_id}
-        return asyncio.run(remote.ainvoke(request))
+        if desk is not None:
+            with desk.routing:
+                if desk.delegate is not None and desk.delegate != getattr(runtime.context, "agent_id", None):
+                    raise PermissionError("桌面已委派，请先 wait_agent 等待桌面子任务结束")
+                if not desk.run_id and getattr(runtime.context,"run_id",None):
+                    desk.run_id = getattr(runtime.context, "run_id")
+                    desk.journal.event("run", run_id=desk.parent_run or desk.run_id)
+                from app.computer.manuals import permitted
+                task = getattr(runtime.context,"objective","") or ""
+                desk.docs_online = permitted(task+" "+str(runtime.state.get("turn_request","")))
+                message = portal.call(remote.ainvoke, request)
+                blocks = message.content
+                failed = isinstance(blocks,list) and any(
+                    str(b.get("text","")).startswith("Error calling tool") for b in blocks if isinstance(b,dict))
+                return message.model_copy(update={"name":name, "status":"error" if failed else message.status})
+        if portal is None:
+            return asyncio.run(remote.ainvoke(request))
+        return portal.call(remote.ainvoke, request)
 
     return StructuredTool.from_function(
         func=call, name=name, description=description,
@@ -119,6 +216,8 @@ def _proxy(remote, name: str, description: str) -> StructuredTool:
 
 def load_mcp_catalog(root: Path) -> MCPCatalog:
     servers = read_mcp_config()
+    stack = _run_stack.get()
+    portal = stack.enter_context(start_blocking_portal()) if stack and servers else None
     tools = []
     policies = {}
     identities = []
@@ -126,7 +225,11 @@ def load_mcp_catalog(root: Path) -> MCPCatalog:
     for server_name, server in servers.items():
         try:
             target = _target(server, root)
-            remote_tools = asyncio.run(_discover(target))
+            if portal is None:
+                # Standalone catalog inspection must not leave a server running.
+                remote_tools = asyncio.run(_inspect_tools(target))
+            else:
+                remote_tools = stack.enter_context(portal.wrap_async_context_manager(_session(target)))
         except PermissionError:
             raise
         except Exception as error:
@@ -142,10 +245,12 @@ def load_mcp_catalog(root: Path) -> MCPCatalog:
             if remote is None:
                 raise RuntimeError(f"MCP 工具不存在：{server_name}.{remote_name}")
             name = f"mcp_{server_name}_{remote_name}"
+            if name.startswith("mcp_desktop_"):
+                raise ValueError("mcp_desktop_ 为内置桌面工具保留")
             if len(name) > 64 or name in policies:
                 raise ValueError(f"MCP 工具名过长或重复：{name}")
             description = f"[{server_name} MCP] {(remote.description or remote_name)[:1000]}"
-            tools.append(_proxy(remote, name, description))
+            tools.append(_proxy(remote, name, description, portal))
             policies[name] = {"server": server_name, "tool": remote_name,
                               "mode": mode, "transport": server["transport"]}
             schema = remote.args_schema
@@ -156,3 +261,49 @@ def load_mcp_catalog(root: Path) -> MCPCatalog:
     digest = hashlib.sha256(json.dumps(identities, sort_keys=True,
                                        ensure_ascii=False).encode()).hexdigest()
     return MCPCatalog(tuple(tools), policies, digest, tuple(unavailable))
+
+
+def desktop_enabled(context):
+    return (os.name == "nt" and context.permission_mode == "full" and not context.readonly
+            and os.getenv("REPOCODER_COMPUTER_USE") == "1")
+
+
+@contextmanager
+def _desktop_lifecycle(desk):
+    try:
+        yield desk
+    except BaseException as error:
+        if not desk.cause and not desk.exit_reason:
+            desk.exit_reason = f"run_error:{type(error).__name__}"
+        raise
+    finally:
+        desk.close()
+
+
+def with_desktop(catalog, context):
+    stack = _run_stack.get()
+    if not desktop_enabled(context) or stack is None:
+        return catalog
+    try:
+        from fastmcp import FastMCP
+        from app.computer.controller import Desktop
+        desk = Desktop(context.task_id,context.root)
+        server = FastMCP("RepoCoder Desktop")
+        for method in ("window", "observe", "act", "react","controller","history"):
+            server.tool(name=method)(getattr(desk, method))
+        portal = stack.enter_context(start_blocking_portal())
+        remote = stack.enter_context(portal.wrap_async_context_manager(_session(server)))
+        stack.enter_context(_desktop_lifecycle(desk))
+        tools = list(catalog.tools)
+        policies = dict(catalog.policies)
+        digest = hashlib.sha256(catalog.fingerprint.encode())
+        for tool in remote:
+            name = "mcp_desktop_" + tool.name
+            tools.append(_proxy(tool, name, tool.description, portal, desk))
+            policies[name] = dict(server="desktop", tool=tool.name, mode="auto", transport="inprocess")
+            digest.update(json.dumps(tools[-1].args, sort_keys=True).encode())
+        _desktop.set(desk)
+        return MCPCatalog(tuple(tools), policies, digest.hexdigest(), catalog.unavailable)
+    except Exception as error:
+        logging.warning("桌面工具未加载：%s", error)
+        return MCPCatalog(catalog.tools, catalog.policies, catalog.fingerprint, catalog.unavailable + ("desktop",))

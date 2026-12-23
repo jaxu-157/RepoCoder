@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import BinaryIO, TypedDict
 
 from app.security.sandbox.resources import file_writes
+from app.execution.snapshots import writing
 
 
 class TextEdit(TypedDict):
@@ -101,9 +102,11 @@ def apply_edits(root: Path, edits: list[TextEdit]) -> list[str]:
                     raise ValueError(f"编辑时文件已变化，请重新读取：{target.relative_to(root)}")
                 streams[target] = stream
             for target, stream in streams.items():
-                stream.seek(0)
-                stream.write(encoded[target])
-                stream.truncate()
+                with writing(root, target, original[target], encoded[target]):
+                    stream.seek(0)
+                    stream.write(encoded[target])
+                    stream.truncate()
+                    stream.flush()
 
     return [str(target.relative_to(root)) for target in staged]
 
@@ -113,7 +116,10 @@ def create_file(root: Path, relative_path: str, content: str) -> str:
     target = (root / relative_path).resolve()
     with file_writes(root, [target]):
         target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("x", encoding="utf-8", newline="") as file:
-            file.write(content)
+        with target.open("xb") as file:
+            data = content.encode("utf-8")
+            with writing(root, target, None, data):
+                file.write(data)
+                file.flush()
 
     return f"已创建 {relative_path}"

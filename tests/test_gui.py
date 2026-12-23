@@ -46,6 +46,27 @@ class FeedbackModel:
 
 
 class WorkbenchTests(unittest.TestCase):
+    def test_permission_mode_can_change_between_runs_and_is_recorded(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp).resolve()
+            root = directory / "workspace"
+            root.mkdir()
+            with patch.object(db, "DB_PATH", directory / "runs.db"), \
+                 TestClient(create_app(), base_url="http://localhost",
+                            headers={"X-RepoCoder-Workbench": "1"}) as client:
+                task_id = runner.start_task(str(root), "测试权限切换")
+                base = f"/api/tasks/{task_id}"
+                self.assertEqual(db.get_task(task_id)["permission_mode"], "ask")
+                changed = client.post(base + "/permissions", json={"permission_mode": "full"})
+                self.assertEqual(changed.status_code, 200, changed.text)
+                self.assertEqual(changed.json()["permission_mode"], "full")
+                run_id = db.start_task_run(task_id, str(root), "测试权限切换")
+                self.assertEqual(db.get_run(run_id)["permission_mode"], "full")
+                changed = client.post(base + "/permissions", json={"permission_mode": "ask"})
+                self.assertEqual(changed.status_code, 200, changed.text)
+                self.assertEqual(db.get_run(run_id)["permission_mode"], "full")
+                self.assertEqual(db.get_task(task_id)["permission_mode"], "ask")
+
     @patch.object(agent, "base_model")
     def test_pause_and_converse(self, model):
         from app.persistence.coordination import inbox, stop_requested

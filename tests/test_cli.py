@@ -35,6 +35,22 @@ class ScriptedModel:
 
 
 class CLITests(unittest.TestCase):
+    def test_permissions_command_changes_open_task_and_new_task_default(self):
+        with TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            workspace = base / "workspace"
+            workspace.mkdir()
+            with patch.object(db, "DB_PATH", base / "runs.db"), redirect_stdout(io.StringIO()):
+                session = cli.InteractiveSession(str(workspace))
+                session._handle("/permissions full")
+                self.assertEqual(session.permission_mode, "full")
+                task_id = runner.start_task(str(workspace), "核对权限")
+                session.task_id = task_id
+                session._handle("/permissions full")
+                self.assertEqual(db.get_task(task_id)["permission_mode"], "full")
+                session._handle("/permissions ask")
+                self.assertEqual(db.get_task(task_id)["permission_mode"], "ask")
+
     def test_free_text_paste_keeps_newlines_until_explicit_send(self):
         with create_pipe_input() as user_input:
             with patch("app.terminal._toolkit_available", return_value=True), \

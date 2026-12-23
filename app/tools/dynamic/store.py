@@ -28,7 +28,7 @@ def save_tool_draft(
     source: str,
 ) -> Path:
     directory = task_tool_dir(task_id, name)
-    if name.startswith(SHARED_PREFIX):
+    if name=="discover_tools" or name.startswith(SHARED_PREFIX):
         raise ValueError("shared_ 前缀保留给晋升工具")
     
     directory.mkdir(parents=True, exist_ok=False)
@@ -171,17 +171,18 @@ def validate_tool_tests(tests: list[dict]) -> None:
                 raise ValueError(f"第 {index} 个测试含无效的相对文件路径或文本")
 
 
-def test_tool_draft(task_id: int, name: str) -> int:
+def test_tool_draft(task_id: int, name: str, permission_mode: str = "ask") -> int:
     validate_tool_draft(task_id, name)
 
     directory = task_tool_dir(task_id, name)
     tests = json.loads(
         (directory / "tests.json").read_text(encoding="utf-8")
     )
-    return run_tool_tests(directory / "tool.py", tests)
+    return run_tool_tests(directory / "tool.py", tests, permission_mode)
 
 
-def run_tool_tests(source_path: Path, tests: list[dict]) -> int:
+def run_tool_tests(source_path: Path, tests: list[dict],
+                   permission_mode: str = "ask") -> int:
     validate_tool_tests(tests)
     for index, case in enumerate(tests, start=1):
         with TemporaryDirectory(prefix="RepoCoderToolTest-") as temporary:
@@ -192,7 +193,8 @@ def run_tool_tests(source_path: Path, tests: list[dict]) -> int:
                 with target.open("x", encoding="utf-8", newline="") as file:
                     file.write(content)
             try:
-                actual = run_tool_in_subprocess(source_path, case["args"], cwd=workspace)
+                actual = run_tool_in_subprocess(source_path, case["args"], cwd=workspace,
+                                                permission_mode=permission_mode)
             except RuntimeError as error:
                 raise RuntimeError(f"第 {index} 个测试执行失败：{error}") from error
 
@@ -205,8 +207,9 @@ def run_tool_tests(source_path: Path, tests: list[dict]) -> int:
     return len(tests)
 
 
-def activate_tool_draft(task_id: int, name: str) -> int:
-    passed = test_tool_draft(task_id, name)
+def activate_tool_draft(task_id: int, name: str,
+                        permission_mode: str = "ask") -> int:
+    passed = test_tool_draft(task_id, name, permission_mode)
 
     manifest_path = task_tool_dir(task_id, name) / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -254,7 +257,14 @@ def load_tool_specs(root: Path) -> list[dict]:
         if manifest.get("name") != directory.name:
             raise ValueError(f"工具目录与名称不一致：{directory}")
 
+        extra = {}
+        if manifest.get("automatic"):
+            import hashlib
+            if hashlib.sha256(source_path.read_bytes()).hexdigest()!=manifest.get("sha256"):
+                continue
+            extra = {"automatic":True}
         specs.append({
+            **extra,
             "name": manifest["name"],
             "description": manifest["description"],
             "parameters": manifest["parameters"],

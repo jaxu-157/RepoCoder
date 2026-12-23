@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import "./style.css";
 
-const emptyHome = {tasks: [], quick: [], job: null, default_budget: 500};
+const emptyHome = {tasks: [], quick: [], job: null, default_budget: 0};
 const statusText = {
   waiting: "等待回复", active: "可继续", running: "执行中", completed: "已完成", replied: "已回复", awaiting_approval: "待审批",
   paused: "已暂停", failed: "失败", blocked: "已阻塞", budget_limited: "预算已用尽", interrupted: "已中断",
@@ -56,6 +56,37 @@ function usePoll(path, interval, version) {
     return () => { stopped = true; clearTimeout(timer); };
   }, [path, interval, version]);
   return result.path === path ? result : {};
+}
+
+const modes = {auto:"服务默认",off:"关闭",on:"开启",minimal:"极低",low:"低",medium:"中",high:"高",xhigh:"极高",max:"最高"};
+const roleNames = {execution:"执行",summary:"摘要",review:"验收",subagent:"子 Agent",approval:"审批",discussion:"讨论",supervisor:"监管"};
+
+function ModelPicker({catalog, value, disabled, onChange}) {
+  if (!catalog) return null;
+  if (!catalog.models.length) return <span>请在 .env 配置模型</span>;
+  const [id,mode] = (value || catalog.default).split(":");
+  const current = catalog.models.find(m=>m.id===id);
+  const roles = Object.entries(catalog.roles);
+  return <div className="model-picker">
+    <label>模型<select aria-label="执行模型" value={id} disabled={disabled}
+      onChange={event=>{
+        const next = catalog.models.find(m=>m.id===event.target.value);
+        onChange(next.id+":"+next.mode);
+      }}>
+      {!current && <option value={id} disabled>配置已更改，请重选</option>}
+      {catalog.models.map(m=><option key={m.id} value={m.id}>{m.model} · {m.name}</option>)}
+    </select></label>
+    {current && <label>思考<select aria-label="思考模式" value={mode}
+      disabled={disabled || current.modes.length===1}
+      onChange={e=>onChange(id+":"+e.target.value)}>
+      {current.modes.map(m=><option key={m} value={m}>{modes[m]}</option>)}
+    </select></label>}
+    {roles.length>0 && <details><summary>独立配置 · {roles.length}</summary>
+      {roles.map(([role,choice])=>{
+        const [key,level] = choice.split(":");
+        return <div key={role}>{roleNames[role]} · {catalog.models.find(m=>m.id===key)?.model} · {modes[level]}</div>;
+      })}</details>}
+  </div>;
 }
 
 function Sidebar({home, selection, select, onNew, visible}) {
@@ -202,7 +233,10 @@ function ToolTrace({run, expanded, version}) {
       return <details className="tool-row" key={item.id}>
         <summary>{failed ? <Circle size={13} className="tool-error"/> : <Check size={13}/>}
           <span>{toolLabels[item.tool_name] || item.tool_name}</span>
-          {exit !== undefined && <small>{item.status === "cancelled" ? "已停止" : exit === null ? "超时" : "退出码 " + exit}</small>}
+          {item.observation?.outcome === "blank" && <small>空白页</small>}
+          {item.observation?.outcome === "launch_error" && <small>启动失败</small>}
+          {exit !== undefined && <small>{({cancelled:"已停止", timed_out:"超时", pending:"运行中"})[item.status]
+            || (exit === null ? "无退出码" : "退出码 " + exit)}</small>}
           {decision && <small>{decision.decision}</small>}
         </summary>
         <pre>{display(item.arguments)}</pre><pre>{display(item.result)}</pre>
@@ -211,12 +245,53 @@ function ToolTrace({run, expanded, version}) {
   </details>;
 }
 
+function Snapshot({id, busy}) {
+  const [open,setOpen] = useState(false);
+  const [revision,refresh] = useState(0);
+  const [selected,select] = useState("");
+  const [message,notify] = useState("");
+  const [saving,save] = useState(false);
+  const url = "runs/"+id+"/snapshot";
+  const {value,error} = usePoll(open ? url : null,0,revision);
+  const preview = usePoll(open && selected ? url+"?"+new URLSearchParams({path:selected}) : null,0,revision);
+  const files = value?.files || [];
+  async function undo(item) {
+    const note = item?.candidate ? "来源未确认，可能包含你的手动修改。\n" : "";
+    if (!window.confirm(note+"恢复"+(item ? item.path : "本轮全部记录文件")+"到写入前的内容？本轮新建的文件将被删除。")) return;
+    save(true);
+    try {
+      const result = await api("runs/"+id+"/undo",{path:item?.path || null,candidate:!!item?.candidate});
+      notify("已恢复 "+result.restored.length+" 个文件"); select("");
+    } catch(e) {notify(e.message);}
+    finally {save(false); refresh(n=>n+1);}
+  }
+  return <details className="trace journal" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary><History size={14}/>文件快照 · #{id}</summary>
+    {message && <p role="status">{message}</p>}
+    {error && <p className="error">{error}</p>}
+    {value && !files.length && <p>没有待撤销的文件记录</p>}
+    {files.map(item=><div key={item.path}>
+      <div className="journal-row"><button onClick={()=>select(item.path===selected ? "" : item.path)}>{item.path}</button>
+        {item.conflict ? <span>有冲突</span> : item.candidate && <span>来源待核实</span>}
+        <button className="button" disabled={busy || saving || item.conflict || (item.candidate && (item.path!==selected || !preview.value))}
+          onClick={()=>undo(item)}>撤销</button></div>
+      {item.path===selected && <pre>{preview.error || preview.value?.patch || "读取差异…"}</pre>}
+    </div>)}
+    {value?.coverage && <p className="muted">{value.coverage}</p>}
+    {!!files.length && <button className="button" onClick={()=>undo(null)}
+      disabled={busy || saving || files.some(f=>f.candidate || f.conflict)}>撤销本轮文件改动</button>}
+  </details>;
+}
+
 function RunEntry({run, latest, busy, approve, version, interrupted, pendingTools}) {
   const status = interrupted ? "interrupted" : run.status;
   return <article className="run">
     <div className="user-message"><div>{run.question}</div></div>
-    <div className="run-meta"><span className="small-mark"><Code2 size={15}/></span><strong>RepoCoder</strong><Status value={status === "completed" ? "replied" : status}/></div>
+    <div className="run-meta"><span className="small-mark"><Code2 size={15}/></span><strong>RepoCoder</strong><Status value={status === "completed" ? "replied" : status}/>
+      {run.trigger_type === "user" && <small>权限：{run.permission_mode === "full" ? "完全访问" : "按需审批"}</small>}</div>
     <ToolTrace run={{...run, status}} expanded={latest && status === "failed"} version={version + status}/>
+    {status!=="running" && status!=="awaiting_approval" && !["discuss","supervisor"].includes(run.trigger_type)
+      && <Snapshot key={run.id} id={run.id} busy={busy}/>}
     {run.approval_request && run.status === "awaiting_approval" &&
       <ApprovalCard run={run} onApproval={approve} busy={busy}/>}
     {run.error && <p className={status === "paused" ? "muted" : "error"} role="alert">{run.error}</p>}
@@ -302,6 +377,49 @@ function PythonEnvironment({taskId, busy}) {
   </section>;
 }
 
+function MemoryPanel({scope,version}) {
+  const [body,setBody] = useState("");
+  const [area,setArea] = useState("project");
+  const [editing,edit] = useState(null);
+  const [rev,refresh] = useState(0);
+  const [problem,warn] = useState("");
+  const [saving,save] = useState(false);
+  const url = "memory?"+scope;
+  const {value,error} = usePoll(url,0,version+"-"+rev);
+  async function act(action,item) {
+    if (action==="delete" && !window.confirm("删除这条记忆？")) return;
+    save(true); warn("");
+    try {
+      await api(url,{action,scope:area,identifier:item?.id,body});
+      refresh(n=>n+1);
+      if (["add","edit","delete"].includes(action)) {edit(null);setBody("");}
+    } catch(e){warn(e.message);} finally {save(false);}
+  }
+  const items = value?.items.filter(i=>i.scope===area) || [];
+  return <div className="panel-body memories">
+    <div className="kind">{["project","global"].map(a=><button key={a} className={area===a?"active":""}
+      onClick={()=>{setArea(a);edit(null);setBody("");}}>{a==="project"?"当前项目":"全局偏好"}</button>)}</div>
+    {value && <label><input type="checkbox" checked={value[area]} disabled={saving}
+      onChange={()=>act(value[area]?"disable":"enable")}/> 在后续请求中使用此类记忆</label>}
+    <p className="muted">{area==="global"?"所有项目均可使用。":"仅在当前仓库使用。"}候选经验需确认后才会生效。</p>
+    <textarea value={body} rows={3} maxLength={600} onChange={e=>setBody(e.target.value)}
+       placeholder={area==="global"?"例如，默认用中文解释":"例如，Python 环境：ml"}/>
+    <button className="primary" disabled={saving || !body.trim()} onClick={()=>act(editing?"edit":"add",editing)}>
+      {editing?"保存修改":"添加记忆"}</button>
+    {editing && <button className="button" onClick={()=>{edit(null);setBody("");}}>取消</button>}
+    {(problem || error) && <p className="error">{problem || error}</p>}
+    {items.map(i=><section key={i.id}>
+      <small className="muted">{{active:"已启用",candidate:"待确认",paused:"已停用",expired:"已过期"}[i.state]}
+        {" · "}{i.source==="user"?"手动保存":i.source}</small>
+      <p>{i.body}</p>
+      {i.state!=="expired" && <button className="button" disabled={saving} onClick={()=>act(i.state==="active"?"pause":"accept",i)}>
+        {i.state==="active"?"停用":i.state==="candidate"?"确认":"启用"}</button>}
+      <button className="button" onClick={()=>{edit(i);setBody(i.body);}}>编辑</button>
+      <button className="button" disabled={saving} onClick={()=>act("delete",i)}>删除</button>
+    </section>)}
+  </div>;
+}
+
 function Workspace({repo, taskId, busy, materials, openPicker, removeDraft, editable, scope, version, visible, close}) {
   const [tab, setTab] = useState("workspace");
   useEffect(() => setTab("workspace"), [scope]);
@@ -320,8 +438,10 @@ function Workspace({repo, taskId, busy, materials, openPicker, removeDraft, edit
   return <aside className={"workspace" + (visible ? " reveal" : "")}>
     <div className="panel-tabs"><button className={tab === "workspace" ? "active" : ""} onClick={() => setTab("workspace")}><Layers3 size={15}/>工作区</button>
       <button className={tab === "changes" ? "active" : ""} onClick={() => setTab("changes")}><GitCompareArrows size={15}/>改动</button>
+      {scope && <button className={tab==="memory"?"active":""} onClick={()=>setTab("memory")}>记忆</button>}
       <button className="icon end close-panel" onClick={close} aria-label="关闭工作区"><X size={18}/></button></div>
-    {tab === "changes" ? <Changes scope={scope} version={version}/> : <div className="panel-body">
+    {tab==="memory" && scope ? <MemoryPanel key={scope} scope={scope} version={version}/> :
+     tab === "changes" ? <Changes scope={scope} version={version}/> : <div className="panel-body">
       <section><div className="panel-heading"><GitBranch size={16}/><h3>主仓库</h3></div>
         {repo ? <div className="repo-card"><Folder size={17}/><div><strong>{basename(repo)}</strong><small title={repo}>{repo}</small></div></div>
           : <button className="button choose-repo" onClick={() => openPicker("repo")} disabled={!editable}><FolderOpen size={16}/>选择主仓库</button>}
@@ -331,6 +451,48 @@ function Workspace({repo, taskId, busy, materials, openPicker, removeDraft, edit
       {section("文件资料", files, "file", Paperclip)}
     </div>}
   </aside>;
+}
+
+function DesktopBar({desktop, busy, command}) {
+  if (!desktop || !["running","paused","offline","stopped","closed"].includes(desktop.status)) return null;
+  if (desktop.status === "closed") {
+    const doneReason = {completed:"桌面操作已完成",delegate_done:"桌面阶段已完成，已切回主任务"};
+    return <section className="desktop-bar" role="status">
+      <strong>桌面操作已结束 · {doneReason[desktop.reason] || "已交还控制权"}</strong>
+      <span>已自动释放桌面控制并返回工作台</span>
+    </section>;
+  }
+  if (desktop.status === "stopped") {
+    const cause = {ctrl_alt_f12:"Ctrl+Alt+F12 急停",double_escape:"双击 Esc 急停",gui_stop:"工作台终止",
+      delegate_stop:"子 Agent 已中断",pause_timeout:"等待继续超时",task_stop:"任务已停止",monitor_error:"监听器不可用",
+      monitor_stalled:"监听心跳中断至少 5 秒",input_marker_missing:"未收到输入标记",control_channel_error:"控制通道异常"};
+    const reasonText = desktop.reason?.startsWith("run_error:")
+      ? "任务异常中止（" + desktop.reason.slice(10) + "）"
+      : (cause[desktop.reason] || desktop.reason || "已停止");
+    return <section className="desktop-bar hold" role="status">
+      <strong>桌面已停止 · {reasonText}</strong>
+      <span>已释放桌面控制，本轮不再发送输入</span>
+    </section>;
+  }
+  const paused = desktop.status === "paused";
+  const offline = desktop.status === "offline";
+  const reasons = {pointer_move:"检测到鼠标移动", pointer_button_or_wheel:"检测到点击或滚轮",
+    keyboard:"检测到键盘输入", focus_changed:"前台窗口已切换", escape:"按下 Esc", gui_pause:"手动暂停"};
+  return <section className={"desktop-bar " + (paused || offline ? "hold" : "")}>
+    <div role="status">
+      <strong>{offline ? "桌面连接中断" : paused ? "桌面已让出控制" : desktop.agent ? "桌面子 Agent #" + desktop.agent : "主 Agent 控制桌面"}</strong>
+      {desktop.feedback && !offline && <span>{desktop.feedback}</span>}
+      <span>{offline ? "请检查任务状态" : paused
+        ? (reasons[desktop.reason] || "用户接管") + " · 继续后重新观察，2 分钟后转为任务暂停"
+        : "动鼠标或按 Esc 接管 · 双击 Esc 或 Ctrl+Alt+F12 急停"}</span>
+    </div>
+    {!offline && <div className="desktop-actions">
+      <button className="button" type="button" disabled={busy || !!desktop.command}
+        onClick={() => command(paused ? "resume" : "pause")}>{paused ? "继续桌面操作" : "暂停桌面"}</button>
+      <button className="button" type="button" disabled={busy || desktop.command === "stop"}
+        onClick={() => command("stop")}>终止桌面</button>
+    </div>}
+  </section>;
 }
 
 function Plan({progress, task}) {
@@ -343,7 +505,14 @@ function Plan({progress, task}) {
     {plan.map((step, i) => <div className={"plan-step " + step.status} key={i}>
       {step.status === "completed" ? <Check size={15}/> : <Circle size={13}/>} {step.step}</div>)}
     {criteria.length > 0 && <details className="criteria"><summary>验收要求</summary>
-      <ul>{criteria.map((item, i) => <li key={i}>{item}</li>)}</ul></details>}
+      <ul>{criteria.map((item, i) => {
+        const check = progress?.verification?.find(row => row.criterion === item);
+        return <li key={i}>{item}
+          {check && <div className="muted">
+            <strong>{{passed:"已通过", failed:"未通过", unverified:"未验证"}[check.status]}</strong> · {check.reason}
+          </div>}
+        </li>;
+      })}</ul></details>}
     {task?.progress_summary && <p className="muted">{task.progress_summary}</p>}
   </details>;
 }
@@ -355,6 +524,7 @@ function TaskTools({taskId, busy, version, onPromote}) {
   const [error, setError] = useState("");
   const path = "tasks/" + taskId + "/task-tools";
   const tools = usePoll(path, 0, version);
+  const catalog = usePoll("capabilities", 0, version);
 
   async function preview(name) {
     setChecking(true);
@@ -383,7 +553,19 @@ function TaskTools({taskId, busy, version, onPromote}) {
   }
 
   return <div className="task-tools">
-    <p className="muted">审查当前任务已启用的工具，确认后发布为跨任务可用的工具。</p>
+    <p className="muted">通过验证的部分纯数据转换会自动共享。文件、命令和网络工具需人工审查。停用后，后续调用不再使用该工具。</p>
+    {catalog.error && <p role="alert">{catalog.error}</p>}
+    <h3>共享工具 · {catalog.value?.tools.length ?? 0}</h3>
+    {catalog.value?.tools.map(t=><div key={t.name} className="capability">
+      <div><strong>{t.name}</strong> · {t.automatic?"自动提取":"手动发布"}<p>{t.description}</p></div>
+      <button className="button" disabled={busy || checking}
+        onClick={()=>onPromote(()=>api("capabilities/"+encodeURIComponent(t.name)+"/"+(t.enabled?"disable":"enable"),{}))}>
+        {t.enabled?"停用":"启用"}</button>
+    </div>)}
+    <details><summary>历史操作经验 · {catalog.value?.techniques.length ?? 0}</summary>
+      {catalog.value?.techniques.map(t=><p key={t.topic+t.method}>{t.topic} · {t.method}（验证 {t.wins}，失败 {t.misses}）</p>)}
+    </details>
+    <h3>本任务工具</h3>
     {(error || tools.error) && <p className="error" role="alert">{error || tools.error}</p>}
     {message && <p role="status">{message}</p>}
     {tools.value?.length === 0 && <p className="muted">当前任务没有已启用的工具。</p>}
@@ -415,9 +597,14 @@ function Monitor({info, taskId, act, waiting}) {
     if (action === "stop" && !window.confirm("停止作业 #" + job.id + "？未保存的训练进度可能丢失。")) return;
     act(() => api("tasks/" + taskId + "/jobs/" + job.id, {action, seconds:3600}));
   };
+  const last = info.events[0];
+  const stage = {recovering:"正在调整方法，核对已完成部分",loop_detected:"正在检查重复操作",
+    consumption_warning:"正在调整检索范围",self_test:"正在核对测试结果",tool_format:"正在修正工具参数"}[last?.kind];
   return <details className="monitor">
     <summary>{info.jobs.some(j => j.deadline_near && j.status === "running") ? "作业即将超时，展开可延时"
-      : info.jobs.some(j => !j.finished) ? "查看运行中的作业" : "运行详情"}</summary>
+      : info.jobs.some(j => !j.finished) ? "查看运行中的作业" : info.running ? stage || (info.tools?.[0]?.status==="error" ? "正在处理工具错误" :
+          info.tools?.[0]?.tool_name?.startsWith("mcp_desktop_") ? "正在操作并核对桌面" :
+          info.tools?.[0]?.tool_name==="update_plan" ? "正在推进计划" : "正在执行任务") : "运行详情"}</summary>
     {info.children?.length > 0 && <details className="agent-list">
       <summary>临时子 Agent · {info.children.filter(a => a.status === "running").length} 个运行中</summary>
       {info.children.map(a => <div key={a.agent_id}>
@@ -425,7 +612,7 @@ function Monitor({info, taskId, act, waiting}) {
         <p>{a.task} · 调用 {a.used}/{a.budget}</p>{a.result && <pre>{a.result}</pre>}
       </div>)}
     </details>}
-    {info.jobs.filter((j, i) => !j.finished || !i).map(j => <div key={j.id}>
+    {info.jobs.filter(j => !j.finished || j.run_id===info.executor?.run).map(j => <div key={j.id}>
       <div className="job-line"><b>运行 #{j.run_id} · 作业 #{j.id} · {j.role === "supervisor" ? "监管" : j.role?.startsWith("child-") ? "子 Agent #"+j.agent_id : "执行"} · {jobLabels[j.status]}</b>
         <span>已用 {duration(j.elapsed)}{j.remaining != null && " · 时限剩余 " + duration(j.remaining)}</span>
         {["queued","starting"].includes(j.status) && <button className="button" onClick={() => control(j,"stop")}>停止</button>}
@@ -443,7 +630,12 @@ function Monitor({info, taskId, act, waiting}) {
     {info.events.length > 0 && <details><summary>运行记录</summary>
       {info.events.map(e => <p key={e.id}>{e.created_at} UTC　{e.detail}</p>)}</details>}
     {info.usage.length > 0 && <details><summary>模型调用明细</summary>
-      {info.usage.map(u => <p key={u.purpose}>{u.purpose} · {u.calls} 次 · 输入 {u.inputs ?? "未知"} · 输出 {u.outputs ?? "未知"} tokens</p>)}</details>}
+      {info.usage.map((u,i) => <p key={i}>
+        <strong>{roleNames[u.purpose] || u.purpose} · {u.served_model || u.model || "未知模型"}</strong>
+        {u.mode && " · 思考 "+modes[u.mode]} · {u.calls} 次{u.failures>0 && "（失败 "+u.failures+"）"}
+        <br/>输入 {u.inputs ?? "未知"}（缓存 {u.cached ?? "未知"}） · 输出 {u.outputs ?? "未知"}（推理 {u.reasoning ?? "未知"}）tokens
+        <br/>累计 {(u.duration_ms/1000).toFixed(2)} 秒 · {u.cost_cny == null ? "费用未估算" : "估算 ¥"+u.cost_cny.toFixed(6)}
+      </p>)}</details>}
     {waiting && <p>执行 Agent 等待审批，追加指令将在恢复后读取。</p>}
   </details>;
 }
@@ -458,6 +650,9 @@ function App() {
   const [turnBudget, setTurnBudget] = useState("");
   const [watchBudget, setWatchBudget] = useState("");
   const [repo, setRepo] = useState("");
+  const [permissionMode, setPermissionMode] = useState("ask");
+  const [modelProfile, setModelProfile] = useState("");
+  const models = usePoll("models", 0, 0);
   const [materials, setMaterials] = useState([]);
   const [prompt, setPrompt] = useState("");
   const [budget, setBudget] = useState("");
@@ -483,6 +678,7 @@ function App() {
   const conversationId = task?.thread_id || quickResult.value?.run?.thread_id;
   const thread = usePoll(conversationId ? "threads/"+conversationId : null, 0, version+String(taskId||quickId)+String(job?.status));
   const progress = taskResult.value?.progress;
+  const desktop = taskResult.value?.desktop;
   const quick = quickResult.value?.run;
   const runs = taskResult.value?.runs || (quick ? [quick] : []);
   const awaiting = runs.some(run => run.status === "awaiting_approval");
@@ -507,7 +703,7 @@ function App() {
   const canContinue = activeTask && !saving && (watching
     ? !!prompt.trim() && asking !== taskId && !info.supervising && info.used < info.budget
     : !info.stopping && (working || awaiting ? !!prompt.trim() : !quickBusy &&
-      task.model_calls_used < task.max_model_calls && (!!prompt.trim() || !needsFeedback || !!info.queued)));
+      (!task.max_model_calls || task.model_calls_used < task.max_model_calls) && (!!prompt.trim() || !needsFeedback || !!info.queued)));
 
   useEffect(() => localStorage.setItem("repocoder.selection", JSON.stringify(selection)), [selection]);
   useEffect(() => setShowTaskTools(false), [taskId]);
@@ -539,7 +735,7 @@ function App() {
   }
   function newTask() {
     if (displayRepo) setRepo(displayRepo);
-    setMaterials([]); setCriteria(""); select(null);
+    setMaterials([]); setCriteria(""); setPermissionMode("ask"); setModelProfile(""); select(null);
   }
   async function act(work) {
     setSaving(true); setError("");
@@ -552,7 +748,8 @@ function App() {
     if (quick) {
       if (busy || !prompt.trim() || awaiting) return;
       act(async()=>{
-        const started = await api("start",{kind:"task",thread_id:quick.thread_id,repo_path:quick.repo_path,prompt});
+        const started = await api("start",{kind:"task",thread_id:quick.thread_id,repo_path:quick.repo_path,prompt,
+          permission_mode:quick.permission_mode || "ask",model_profile:quick.model_profile || ""});
         select(started.task_id ? {kind:"task",id:started.task_id} : {kind:"starting"});
       });
       return;
@@ -569,7 +766,8 @@ function App() {
     act(async () => {
       if (isNew) {
         const started = await api("start", {kind:"task", repo_path: repo, prompt,
-          budget: Number(budget || home.default_budget), criteria: criteria.split("\n").map(s => s.trim()).filter(Boolean), materials});
+          budget: Number(budget || home.default_budget), criteria: criteria.split("\n").map(s => s.trim()).filter(Boolean),
+          materials, permission_mode:permissionMode, model_profile:modelProfile});
         select(started.task_id ? {kind: "task", id: started.task_id} : {kind: "starting"});
       } else {
         const started = await api("tasks/" + taskId + "/continue", {
@@ -615,11 +813,14 @@ function App() {
         <div className="top-title"><span>{task ? "会话 #"+task.thread_id+" · 目标 #" + task.id : quick ? "快速问答" : "任务工作台"}</span>
           <h1>{task?.objective || quick?.question || (isNew ? "新建会话" : "正在打开任务")}</h1></div>
         {task && <Status value={awaiting ? "awaiting_approval" : working ? "running" : lastRun?.status === "running" ? "interrupted" : ["failed","paused"].includes(lastRun?.status) ? lastRun.status : task.status}/>}
-        {task && <button className="button task-tools-open" type="button" aria-label="任务工具晋升" onClick={() => setShowTaskTools(true)}><Settings2 size={15}/><span>工具晋升</span></button>}
+        {task && <button className="button task-tools-open" type="button" aria-label="能力管理与工具晋升" onClick={() => setShowTaskTools(true)}><Settings2 size={15}/><span>能力管理</span></button>}
         {task && working && !info?.legacy && <button className="button task-stop" type="button"
           disabled={info?.stopping || saving} title="停止本轮执行和当前作业，保留已保存的进度" onClick={pauseTask}>{info?.stopping ? "暂停中…" : "暂停"}</button>}
         <button className="icon show-panel" onClick={() => setShowWorkspace(!showWorkspace)} aria-label="工作区"><PanelRight size={19}/></button>
       </header>
+      {task && desktop && ((working && ["running","paused","offline"].includes(desktop.status))
+        || (["stopped","closed"].includes(desktop.status) && Date.now()/1000 - desktop.updated < 90)) && <DesktopBar desktop={desktop} busy={saving}
+        command={action => act(() => api("tasks/" + taskId + "/desktop", {session: desktop.session, action}))}/>}
       <div className={"conversation" + (isNew ? " welcome-area" : "")} ref={mid}>
         {(error || (!isNew && (taskResult.error || quickResult.error)) || homeResult.error) &&
           <p className="error" role="alert">{error || taskResult.error || quickResult.error || homeResult.error}</p>}
@@ -670,12 +871,12 @@ function App() {
       {(isNew || task) && <div className="composer-wrap">
         {(isNew || activeTask) && <details className="advanced">
           <summary><Settings2 size={14}/>{isNew ? "高级设置" : "任务预算"}
-            {task && <span>执行 {task.model_calls_used} / {task.max_model_calls} · 监管 {info.used} / {info.budget}</span>}</summary>
-          {isNew ? <div className="advanced-inner"><label>模型调用预算<input type="number" min="3" value={budget} onChange={e => setBudget(e.target.value)} placeholder={String(home.default_budget)}/></label>
+            {task && <span>执行 {task.model_calls_used} / {task.max_model_calls || "不限"} · 监管 {info.used} / {info.budget}</span>}</summary>
+          {isNew ? <div className="advanced-inner"><label>执行总次数（默认不限，可能产生费用）<input type="number" min="0" value={budget} onChange={e => setBudget(e.target.value)} placeholder="0 不限，设限至少 3 次"/></label>
             <label>验收要求<textarea value={criteria} onChange={e => setCriteria(e.target.value)} placeholder="每行一条，可留空"/></label></div>
             : <><form className="budget" onSubmit={updateBudget}><input type="number" value={budget} onChange={e => setBudget(e.target.value)}
-              min={task.max_model_calls + 1} required placeholder="新的总预算" aria-label="新的总预算"/>
-            <button className="button" disabled={saving}>提高执行预算</button></form>
+              min="0" required placeholder="0 不限，或输入更高上限" aria-label="新的总预算"/>
+            <button className="button" disabled={saving}>设置执行上限</button></form>
             <form className="budget" onSubmit={e=>{
               e.preventDefault();
               act(async()=>{await api("tasks/"+taskId+"/turn-budget",{budget:turnBudget ? Number(turnBudget) : null}); setTurnBudget("");});
@@ -689,15 +890,27 @@ function App() {
             <button className="button" disabled={saving}>提高监管预算</button></form></>}
         </details>}
         <form className="composer" onSubmit={submit}>
+          {models.error && <p className="error">{models.error}</p>}
+          {!watching && <ModelPicker catalog={models.value} value={isNew ? modelProfile : task?.model_profile}
+            disabled={saving || (!isNew && (busy || awaiting || info?.supervising || !activeTask))}
+            onChange={choice=>isNew ? setModelProfile(choice)
+              : act(()=>api("tasks/"+taskId+"/model",{model_profile:choice}))}/>}
           <textarea aria-label={isNew ? "任务指令" : "补充指令"} value={prompt}
             disabled={saving || (!isNew && !activeTask)} onChange={e => setPrompt(e.target.value)}
             placeholder={isNew ? "想问什么，或者希望我做什么？" : watching
               ? (info.used >= info.budget ? "监管预算已用尽，可在任务预算中提高额度" : "向监管 Agent 询问进度…")
               : info.stopping ? "正在暂停，可先输入消息…" : working || awaiting
-              ? "发给执行 Agent，消息会排队…" : task && task.model_calls_used >= task.max_model_calls
+              ? "发给执行 Agent，消息会排队…" : task && task.max_model_calls > 0 && task.model_calls_used >= task.max_model_calls
               ? "执行预算已用尽，可在任务预算中提高额度" : "问个问题，或告诉我下一步想做什么…"}
             onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") e.currentTarget.form.requestSubmit(); }}/>
           <div className="composer-actions">
+            {!watching && <label className="permission-picker">权限
+              <select aria-label="权限模式" value={isNew ? permissionMode : task?.permission_mode || "ask"}
+                disabled={saving || (!isNew && (busy || awaiting || !activeTask))}
+                onChange={e=>isNew ? setPermissionMode(e.target.value)
+                  : act(()=>api("tasks/"+taskId+"/permissions",{permission_mode:e.target.value}))}>
+                <option value="ask">按需审批</option><option value="full">完全访问</option>
+              </select></label>}
             <button className="icon" type="button" aria-label="添加文件资料" disabled={!isNew && (!activeTask || busy || awaiting)} onClick={() => setPicker("file")}><Paperclip size={19}/></button>
             <button className="icon" type="button" aria-label="添加可用文件夹" disabled={!isNew && (!activeTask || busy || awaiting)} onClick={() => setPicker("directory")}><FolderOpen size={19}/></button>
             {isNew && materials.length > 0 && <span>{materials.length} 项资料</span>}
@@ -712,6 +925,9 @@ function App() {
               {saving ? "处理中" : isNew ? "发送" : watching ? (asking === taskId || info.supervising ? "回答中" : "询问")
                 : working || awaiting ? "排队" : prompt.trim() ? "发送" : "继续"}<ArrowRight size={17}/></button>
           </div>
+          {!watching && <p className="permission-note">{(isNew ? permissionMode : task?.permission_mode) === "full"
+            ? "命令和动态工具使用当前 Windows 权限。启用桌面控制后可截图、操作键鼠。移动鼠标或按键接管，Ctrl+Alt+F12 急停。"
+            : "命令和动态工具默认在沙箱运行；宿主命令按需审批。"}</p>}
         </form>
       </div>}
     </main>
@@ -723,8 +939,8 @@ function App() {
       if (event.target === event.currentTarget) setShowTaskTools(false);
     }}>
       <section className="dialog task-tool-dialog" role="dialog" aria-modal="true" aria-labelledby="task-tools-title">
-        <header><Settings2 size={17}/><h2 id="task-tools-title">任务工具晋升</h2>
-          <button className="icon end" type="button" aria-label="关闭工具晋升" onClick={() => setShowTaskTools(false)}><X size={18}/></button>
+        <header><Settings2 size={17}/><h2 id="task-tools-title">能力管理</h2>
+          <button className="icon end" type="button" aria-label="关闭能力管理" onClick={() => setShowTaskTools(false)}><X size={18}/></button>
         </header>
         <div className="task-tool-body"><TaskTools key={task.id} taskId={task.id} busy={busy}
           version={version + String(job?.status)} onPromote={act}/></div>

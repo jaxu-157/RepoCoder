@@ -83,24 +83,28 @@ def run_command_tool(
     yield_time_ms: int | None = None,
     readonly: bool = False,
 ) -> dict:
-    """在当前仓库运行命令，默认使用有互联网出站能力的 Windows 沙箱。argv 是程序及参数列表。长任务中 yield_time_ms=0..30000 可提前返回 job_id，省略则同步等待。readonly=True 使用仓库只读、无出站网络的沙箱。timeout_seconds 是命令硬时限，默认 14400 秒（可由环境覆盖），可指定 1 到 259200 秒。长命令请留出余量并用异步作业，临近截止时可用 extend_job 延长。原样重试已超时的长命令需在 reason 说明已核实的恢复依据。公开文件下载优先用 download_public_file；仅当沙箱和受限工具都无法完成时设置 host_access=True 并说明 reason，这会请求人工审批。"""
-    if host_access and getattr(runtime.context, "external_files", ()):
+    """执行 argv 命令。按需审批模式默认在 Windows 沙箱，完全访问模式默认在宿主机。长任务中 yield_time_ms=0..30000 可提前返回 job_id，省略则同步等待。readonly=True 使用仓库只读、无出站网络的沙箱。timeout_seconds 是命令硬时限，默认 14400 秒（可由环境覆盖），可指定 1 到 259200 秒。原样重试已超时的长命令需在 reason 说明恢复依据。按需审批模式仅在沙箱和受限工具无法完成时设置 host_access=True 并说明 reason，以请求人工审批。"""
+    full_access = (getattr(runtime.context, "permission_mode", "ask") == "full"
+                   and not getattr(runtime.context, "readonly", False))
+    if host_access and getattr(runtime.context, "external_files", ()) and not full_access:
         raise PermissionError("附带外部资料时，只能在主仓库沙箱内运行命令")
     needs_approval = classify_call({
         "name": "run_command",
         "args": {"argv": argv, "host_access": host_access, "reason": reason},
-    }) == "human"
-    if host_access or needs_approval:
+    }, runtime.context) == "human"
+    if not full_access and (host_access or needs_approval):
         require_approval(runtime, "run_command")
-    function = run_host_command if host_access else run_command
+    from app.tools.builtin.shell import run_full_command
+    function = (run_command if readonly else run_full_command) if full_access else (
+        run_host_command if host_access else run_command)
     if getattr(runtime.context, "run_id", None) and runtime.context.task_id:
         from app.execution.jobs import Job
         job = Job(runtime, argv)
         job.readonly |= readonly
         job.check_retry(reason)
-        if host_access and job.readonly:
+        if host_access and job.readonly and not full_access:
             raise PermissionError("只读模式不支持宿主命令")
-        if host_access and yield_time_ms is not None:
+        if host_access and yield_time_ms is not None and not full_access:
             raise ValueError("经审批的宿主命令只支持同步执行")
         return job.execute(function, runtime.context.root, argv, timeout_seconds, yield_time_ms)
     if readonly or yield_time_ms is not None:

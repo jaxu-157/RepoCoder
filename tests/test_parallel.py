@@ -39,6 +39,36 @@ class ParallelTests(unittest.TestCase):
         self.enterContext(patch.object(runner,"load_mcp_catalog",return_value=MCPCatalog((),{},"")))
         self.task = db.create_task(str(self.root),"test",25)
 
+    def test_consumption_stops_before_next_call_and_can_resume(self):
+        model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.side_effect = [call("search_text", keyword=f"missing{i}") for i in range(12)] + [
+            AIMessage(content="[[answer]]\n已收到新线索")]
+        with patch.object(model_node, "base_model", model):
+            self.assertIn("持续低产出", runner.run_task_turn(self.task))
+            self.assertEqual(model.invoke.call_count, 12)
+            self.assertEqual(db.get_task(self.task)["status"], "waiting")
+            self.assertIn("8 批", model.invoke.call_args_list[8].args[0][0].content)
+            self.assertIn("已收到", runner.run_task_turn(self.task, instruction="先解释原因"))
+
+    def test_child_budget_and_stall(self):
+        db.increase_task_budget(self.task, 0)
+        rid = db.start_task_run(self.task, str(self.root), "delegate")
+        ctx = WorkspaceContext(self.root, task_id=self.task, run_id=rid)
+        model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.side_effect = [call("search", keyword=f"missing{i}") for i in range(12)]
+        with patch.object(assistants, "create_model", return_value=model):
+            with self.assertRaises(ValueError):
+                assistants.spawn(ctx, "test", "readonly", 101)
+            info = assistants.spawn(ctx, "test", "readonly", 100)
+            drain(rid)
+        self.assertEqual(info["budget"], 100)
+        child = assistants.child(ctx, info["agent_id"])
+        self.assertEqual(child["used"], 12)
+        self.assertEqual(child["status"], "paused")
+        self.assertIn("持续低产出", child["error"])
+
     def test_delegate_through_graph_and_supervise(self):
         parent,agent,watch = Mock(),Mock(),Mock()
         for model in (parent,agent,watch):
@@ -76,9 +106,9 @@ class ParallelTests(unittest.TestCase):
         model.invoke.side_effect=respond
         with patch.object(assistants,"create_model",return_value=model):
             try:
-                ids=[assistants.spawn(ctx,"check","inherit",5)["agent_id"] for _ in range(3)]
+                ids=[assistants.spawn(ctx,"check","inherit",5)["agent_id"] for _ in range(6)]
                 with self.assertRaises(ValueError):
-                    assistants.spawn(ctx,"fourth","inherit",5)
+                    assistants.spawn(ctx,"seventh","inherit",5)
                 assistants.notify_child(ctx,ids[0])
                 assistants.notify_child(ctx,ids[1],"new direction")
                 with self.assertRaises(ValueError):

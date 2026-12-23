@@ -6,6 +6,25 @@ from app.persistence.storage import trusted_database
 DB_PATH = trusted_database("repocoder.db")
 
 
+def _model_settings(conn):
+    for table, fields in {
+        "agents": {"profile": "TEXT NOT NULL DEFAULT 'general'"},
+        "tasks": {"model_profile": "TEXT NOT NULL DEFAULT ''"},
+        "runs": {"model_profile": "TEXT NOT NULL DEFAULT ''"},
+        "model_calls": {"provider":"TEXT", "mode":"TEXT", "reasoning_tokens":"INTEGER",
+                        "cost_cny":"REAL", "served_model":"TEXT"},
+    }.items():
+        columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, definition in fields.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS run_model_profile AFTER INSERT ON runs
+        WHEN NEW.task_id IS NOT NULL AND NEW.model_profile=''
+        BEGIN UPDATE runs SET model_profile=coalesce((SELECT model_profile FROM tasks
+            WHERE id=NEW.task_id),'') WHERE id=NEW.id; END""")
+    conn.execute("PRAGMA user_version=8")
+
+
 def init_db() -> None:
     conn = sqlite3.connect(DB_PATH, timeout=10)
     try:
@@ -13,11 +32,19 @@ def init_db() -> None:
         if version >= 4 and conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_controls'"
         ).fetchone():
-            if version == 4:
+            if version < 6:
                 conn.execute("BEGIN IMMEDIATE")
                 if "next_task_id" not in {r[1] for r in conn.execute("PRAGMA table_info(runs)")}:
                     conn.execute("ALTER TABLE runs ADD COLUMN next_task_id INTEGER REFERENCES tasks(id)")
-                conn.execute("PRAGMA user_version=5")
+                if "permission_mode" not in {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask'")
+                if "permission_mode" not in {r[1] for r in conn.execute("PRAGMA table_info(runs)")}:
+                    conn.execute("ALTER TABLE runs ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask'")
+                conn.execute("PRAGMA user_version=6")
+                conn.commit()
+            if version < 8:
+                conn.execute("BEGIN IMMEDIATE")
+                _model_settings(conn)
                 conn.commit()
             return
         conn.execute("BEGIN IMMEDIATE")
@@ -29,6 +56,7 @@ def init_db() -> None:
                 user_criteria TEXT NOT NULL DEFAULT '[]',
                 acceptance_criteria TEXT NOT NULL DEFAULT '[]',
                 external_files TEXT NOT NULL DEFAULT '[]',
+                permission_mode TEXT NOT NULL DEFAULT 'ask',
                 status TEXT NOT NULL,
                 progress_summary TEXT NOT NULL DEFAULT '',
                 max_model_calls INTEGER NOT NULL,
@@ -52,6 +80,8 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE tasks ADD COLUMN external_files TEXT NOT NULL DEFAULT '[]'"
             )
+        if "permission_mode" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask'")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS runs (
                 id INTEGER PRIMARY KEY,
@@ -59,6 +89,7 @@ def init_db() -> None:
                 repo_path TEXT NOT NULL,
                 question TEXT NOT NULL,
                 external_files TEXT NOT NULL DEFAULT '[]',
+                permission_mode TEXT NOT NULL DEFAULT 'ask',
                 approval_request TEXT,
                 start_model_calls INTEGER NOT NULL DEFAULT 0,
                 answer TEXT,
@@ -78,6 +109,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE runs ADD COLUMN approval_request TEXT")
         if "start_model_calls" not in run_columns:
             conn.execute("ALTER TABLE runs ADD COLUMN start_model_calls INTEGER NOT NULL DEFAULT 0")
+        if "permission_mode" not in run_columns:
+            conn.execute("ALTER TABLE runs ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask'")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS tool_calls (
                 id INTEGER PRIMARY KEY,
@@ -112,7 +145,7 @@ def init_db() -> None:
         migrate(conn)
         from .threads import migrate as migrate_threads
         migrate_threads(conn)
-        conn.execute("PRAGMA user_version=5")
+        _model_settings(conn)
         conn.commit()
     finally:
         conn.close()
@@ -121,6 +154,7 @@ def init_db() -> None:
 from .tasks import (
     create_task,
     get_task,
+    set_task_permission_mode,
     increase_task_budget,
     set_task_external_files,
     update_task_usage,

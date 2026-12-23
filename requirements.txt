@@ -1,6 +1,11 @@
 langchain[mcp]>=1.5.3,<2
+anyio>=4
+pathspec>=0.12
+tree-sitter>=0.25,<0.28
+tree-sitter-javascript>=0.25,<0.26
+numpy>=1.26
 langgraph
-langchain-openai
+langchain-openai>=1.8.7,<1.9
 python-dotenv
 httpx[socks]
 beautifulsoup4

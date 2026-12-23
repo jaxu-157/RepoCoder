@@ -5,6 +5,8 @@ from app.config import DEFAULT_COMMAND_SECONDS, MAX_COMMAND_SECONDS, positive_in
 from app.security.process_runner import run_process
 from app.security.sandbox.windows import run_host_process
 from app.security.sandbox.resources import command_access
+from app.integrations.python_env import selected
+from app.agent.context.artifacts import command_output
 
 
 def _command_timeout(timeout_seconds: int | None) -> int:
@@ -35,12 +37,7 @@ def run_command(root: Path, argv: list[str],
             "timed_out": True,
         }
 
-    return {
-        "exit_code": result.returncode,
-        "stdout": result.stdout[-12000:],
-        "stderr": result.stderr[-12000:],
-        "timed_out": False,
-    }
+    return command_output(result)
 
 
 def run_host_command(root: Path, argv: list[str],
@@ -61,5 +58,24 @@ def run_host_command(root: Path, argv: list[str],
     except subprocess.TimeoutExpired:
         return {"exit_code": None, "stdout": "",
                 "stderr": f"命令运行超过 {timeout} 秒", "timed_out": True}
-    return {"exit_code": result.returncode, "stdout": result.stdout[-12000:],
-            "stderr": result.stderr[-12000:], "timed_out": False}
+    return command_output(result)
+
+
+def run_full_command(root: Path, argv: list[str],
+                     timeout_seconds: int | None = None) -> dict:
+    """Run in the user's host session with the user's environment in full mode."""
+    if not argv:
+        raise ValueError("命令不能为空")
+    timeout = _command_timeout(timeout_seconds)
+    runtime = selected(root) if Path(argv[0]).name.lower() in {
+        "python", "python.exe", "python3", "python3.exe", "py", "py.exe",
+        "pip", "pip.exe", "pip3", "pip3.exe",
+    } else None
+    try:
+        with command_access(root, argv):
+            result = run_host_process(argv, cwd=root, environment=dict(os.environ),
+                                      timeout=timeout, runtime=runtime)
+    except subprocess.TimeoutExpired:
+        return {"exit_code": None, "stdout": "",
+                "stderr": f"命令运行超过 {timeout} 秒", "timed_out": True}
+    return command_output(result)

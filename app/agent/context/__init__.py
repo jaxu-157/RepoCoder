@@ -8,6 +8,7 @@ class WorkspaceContext:
     root: Path
     max_model_calls: int = 10
     objective: str = ""
+    permission_mode: str = "ask"
     task_id: int | None = None
     external_files: tuple[ExternalFileGrant, ...] = ()
     mcp_tools: tuple = ()
@@ -20,3 +21,4 @@ class WorkspaceContext:
     readonly: bool = False
     initial_calls: int = 0
     thread_history: tuple = ()
+    agent_profile: str = "general"

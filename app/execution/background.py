@@ -1,6 +1,7 @@
 """One independent worker per execution turn, shared by CLI and workbench."""
 import json
 import os
+from app.config import task_exhausted
 import subprocess
 import sys
 import time
@@ -101,7 +102,7 @@ def work(task_id, token, instruction, approval, mode="execute", interrupt=False)
                 return
             while not isinstance(result, runner.ApprovalPending) and inbox(task_id) and not stop_requested(task_id):
                 task = db.get_task(task_id)
-                if mode in ("discuss","audit") or task["status"] in ("paused","waiting") or task["model_calls_used"] >= task["max_model_calls"]:
+                if mode in ("discuss","audit") or task["status"] in ("paused","waiting") or task_exhausted(task):
                     break
                 # A message may arrive while the final review is already running.
                 first = inbox(task_id)[0]["id"]

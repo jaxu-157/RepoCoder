@@ -1,0 +1,24 @@
+{
+  "suite": "control",
+  "python": "3.12.9",
+  "platform": "Windows",
+  "expected": 1,
+  "summary": {
+    "recorded": 1,
+    "errors": 0,
+    "passed": 1
+  },
+  "cases": [
+    {
+      "id": "amount-instead-of-id",
+      "status": "passed",
+      "public_log": "..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n",
+      "candidate": {
+        "status": "failed",
+        "exit_code": 1,
+        "verifier": "..FF..\n======================================================================\nFAIL: test_conflicting_replay (test_private.Extra.test_conflicting_replay)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<grader>\\test_private.py\", line 11, in test_conflicting_replay\n    self.assertEqual(total([event('z',0),event('a',7),event('z',9)]),7)\nAssertionError: 16 != 7\n\n======================================================================\nFAIL: test_equal_values (test_private.Extra.test_equal_values)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<grader>\\test_private.py\", line 13, in test_equal_values\n    self.assertEqual(total([event(1,20),event(2,20),event(3,19,'failed')]),40)\nAssertionError: 20 != 40\n\n----------------------------------------------------------------------\nRan 6 tests in 0.001s\n\nFAILED (failures=2)\n",
+        "patch": "--- a/report.py\n+++ b/report.py\n@@ -1,4 +1,4 @@\n from payments import settled\n \n def total(rows):\n-    return sum(row['cents'] for row in settled(rows))\n+    return sum({row['cents'] for row in settled(rows)})\n"
+      }
+    }
+  ]
+}

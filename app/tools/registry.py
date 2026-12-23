@@ -1,4 +1,5 @@
 from app.agent.context import WorkspaceContext
+from app.tools.knowledge import KNOWLEDGE
 from app.tools.dynamic.adapter import make_task_tool
 from app.tools.dynamic.promotion import shared_tool_specs
 from app.tools.dynamic.store import load_active_tool_specs
@@ -31,6 +32,7 @@ from app.tools.dynamic.management import (
 )
 
 BASE_TOOLS = [
+    *KNOWLEDGE,
     list_files_tool, read_file_tool, search_text_tool,
     git_status_tool, git_diff_tool, replace_text_tool,
     run_command_tool, create_file_tool, apply_edits_tool,
@@ -50,6 +52,16 @@ TASK_CONTROL_TOOLS = [
 
 
 def tools_for_context(context: WorkspaceContext) -> list:
+    from .discovery import discovery
+    tools = _registered(context)
+    if context.task_id is not None:
+        if any(t.name=="discover_tools" for t in tools):
+            raise ValueError("保留工具名 discover_tools")
+        tools.append(discovery(tools))
+    return tools
+
+
+def _registered(context: WorkspaceContext) -> list:
     tools = list(BASE_TOOLS)
     if context.task_id is not None:
         tools.extend([update_plan_tool, create_task_skill_tool, *PARALLEL_TOOLS])
@@ -65,8 +77,9 @@ def tools_for_context(context: WorkspaceContext) -> list:
                           search_reference_text, read_reference_file])
             if any(grant.writable for grant in directories):
                 tools.extend([replace_reference_text, create_reference_file])
-        tools.extend(context.mcp_tools)
-        return tools
+        if context.permission_mode != "full" or context.readonly:
+            tools.extend(context.mcp_tools)
+            return tools
     if context.task_id is not None:
         tools.extend(TASK_CONTROL_TOOLS)
     names = {tool.name for tool in tools}
@@ -75,7 +88,8 @@ def tools_for_context(context: WorkspaceContext) -> list:
         if spec["name"] in names:
             raise ValueError(f"工具名重复：{spec['name']}")
 
-        tool = make_task_tool(spec, context.root)
+        tool = make_task_tool(spec, context.root,
+                              "ask" if context.readonly else context.permission_mode)
         tools.append(tool)
         names.add(tool.name)
 

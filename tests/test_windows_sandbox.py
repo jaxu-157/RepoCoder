@@ -16,6 +16,25 @@ from app.tools.dynamic.runner import run_tool_in_subprocess
 
 @unittest.skipUnless(os.name == "nt", "Windows AppContainer only")
 class WindowsSandboxTests(unittest.TestCase):
+    def test_full_mode_dynamic_tool_can_access_host_path(self):
+        with TemporaryDirectory(prefix="RepoCoderFullToolTest-") as directory:
+            base = Path(directory)
+            workspace = base / "workspace"
+            workspace.mkdir()
+            target = base / "outside.txt"
+            source = base / "tool.py"
+            source.write_text(
+                "from pathlib import Path\n"
+                "def run(args):\n"
+                "    Path(args['path']).write_text(args['value'], encoding='utf-8')\n"
+                "    return Path(args['path']).read_text(encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            result = run_tool_in_subprocess(source, {"path": str(target), "value": "ok"},
+                                            workspace, timeout=20, permission_mode="full")
+            self.assertEqual(result, "ok")
+            self.assertEqual(target.read_text(encoding="utf-8"), "ok")
+
     def test_sandbox_token_has_outbound_internet_capability(self):
         code = r'''
 import ctypes

@@ -3,10 +3,13 @@ import json
 import sys
 from threading import Event, Thread
 
-from app.config import DEFAULT_TASK_MODEL_CALLS
+from app.config import DEFAULT_TASK_MODEL_CALLS, task_exhausted
 
 
 COMMANDS = {
+    "/snapshot": "查看某次运行的文件变化，/snapshot 运行编号 [文件路径]",
+    "/undo": "撤销指定运行，/undo 运行编号 [文件路径]，确认后执行",
+    "/memory": "查看记忆，或 /memory project|global add|edit|delete|pause|accept|enable|disable [编号] [内容]",
     "/follow": "继续上次快速问答，或 /follow #运行编号 问题",
     "/thread": "查看当前会话的目标和最近轮次",
     "/goal": "在当前会话新增并启动长期目标，如 /goal 实现导出",
@@ -20,6 +23,7 @@ COMMANDS = {
     "/extend": "延长作业时限，如 /extend 3600，可再附作业编号",
     "/watch-budget": "提高监管总预算，如 /watch-budget 200",
     "/python": "列出当前仓库环境，/python inspect 检测 GPU，/python 编号 或 /python auto 切换",
+    "/permissions": "查看或切换权限模式：/permissions ask 或 /permissions full",
     "/help": "查看交互命令",
     "/tasks": "列出任务，可加 --all",
     "/resume": "选择历史任务，也可以输入 /resume 12",
@@ -28,7 +32,7 @@ COMMANDS = {
     "/attach": "给当前任务补充仓库外文件，可选只读或读写",
     "/status": "查看当前任务的进度和预算",
     "/continue": "恢复中断的运行，或继续当前任务",
-    "/budget": "提高当前任务的总预算，例如 /budget 800",
+    "/budget": "设置或提高执行总上限，/budget 0 取消限制",
     "/approve": "处理当前任务的审批，或用 /approve 运行编号 处理指定运行",
     "/promote": "查看可审查的任务工具，或用 /promote 工具名 审查并晋升",
     "/exit": "退出终端",
@@ -104,7 +108,7 @@ def run_with_progress(action, *, task_id: int | None = None,
                 usage = ""
                 if task_id is not None:
                     task = get_task(task_id)
-                    usage = f"，模型调用 {task['model_calls_used']}/{task['max_model_calls']}"
+                    usage = f"，模型调用 {task['model_calls_used']}/{task['max_model_calls'] or '不限'}"
                 print(f"运行 #{run_id} 仍在执行{usage}。", flush=True)
             except Exception:
                 print(f"运行 #{run_id} 仍在执行。", flush=True)
@@ -137,17 +141,22 @@ def ask_repo_path(repo_path: str | None) -> str:
     return repo_path
 
 
-def create_task_interactively(repo_path: str | None = None) -> int:
+def create_task_interactively(repo_path: str | None = None,
+                              permission_mode: str = "ask") -> int:
     from app.execution.runner import start_task
     from app.terminal import text_prompt
 
     repo_path = ask_repo_path(repo_path)
     objective = text_prompt("任务目标：").strip()
-    raw_budget = input(f"模型调用预算（回车默认 {DEFAULT_TASK_MODEL_CALLS} 次）：").strip()
+    raw_budget = input("执行总次数（回车或 0 不限，按量计费，设限至少 3 次）：").strip()
     budget = int(raw_budget) if raw_budget else DEFAULT_TASK_MODEL_CALLS
+    from app.security.permissions import validate
+    selected_mode = input(f"权限模式 ask=按需审批 / full=完全访问（回车默认 {permission_mode}）：").strip() or permission_mode
+    validate(selected_mode)
     raw_criteria = text_prompt("额外验收要求（可留空；多条用分号分隔）：").strip()
     criteria = [item.strip() for item in raw_criteria.replace("；", ";").split(";") if item.strip()]
-    return start_task(repo_path, objective, budget, criteria, ask_external_files())
+    return start_task(repo_path, objective, budget, criteria, ask_external_files(),
+                      permission_mode=selected_mode)
 
 
 def positive_id(value: str) -> int:
@@ -163,6 +172,7 @@ def positive_id(value: str) -> int:
 class InteractiveSession:
     def __init__(self, repo_path: str | None):
         self.repo_path = repo_path
+        self.permission_mode = "ask"
         self.task_id: int | None = None
         self.quick_id = None
         self.interactive = False
@@ -240,7 +250,8 @@ class InteractiveSession:
         print(f"\n任务 #{task['id']}  {single_line(task['objective'])}  [{status_label(state)}]")
         print(f"会话 #{task['thread_id']} · 单轮上限 {task['turn_budget'] or '默认'}")
         print(f"仓库：{task['repo_path']}")
-        print(f"模型调用：{task['model_calls_used']} / {task['max_model_calls']}")
+        print(f"权限：{'完全访问' if task['permission_mode'] == 'full' else '按需审批'}")
+        print(f"模型调用：{task['model_calls_used']} / {task['max_model_calls'] or '不限'}")
         print(f"执行 {'运行中' if info['running'] else '当前未运行'} · 排队 {info['queued']} · 监管 {info['used']}/{info['budget']}")
         if info["legacy"]:
             print("旧版正在执行，暂时无法读取实时输出或调整时限。排队指令需等旧版结束后在新版 /continue。")
@@ -280,7 +291,7 @@ class InteractiveSession:
         if run and run["approval_request"] and run["status"] == "awaiting_approval":
             print_approval(run["id"], run["approval_request"])
             print("输入 /approve 处理后继续。")
-        elif task["model_calls_used"] >= task["max_model_calls"]:
+        elif task_exhausted(task):
             print("预算已用尽。可用 /budget 提高总预算。")
         elif run and run["status"] in {"running", "interrupted", "failed", "paused"}:
             print("先用 /continue 恢复上次运行，或继续任务。")
@@ -309,6 +320,7 @@ class InteractiveSession:
         task = get_task(task_id)
         self.task_id = task_id
         self.repo_path = task["repo_path"]
+        self.permission_mode = task["permission_mode"]
         self._subscribe(task_id)
         self._status(show_history=True)
         return True
@@ -327,7 +339,7 @@ class InteractiveSession:
         from app.persistence.coordination import enqueue
         if mode not in ("auto", "execute") and not (instruction or "").strip():
             raise ValueError("请填写本轮请求")
-        if mode == "interrupt" and task["model_calls_used"] >= task["max_model_calls"]:
+        if mode == "interrupt" and task_exhausted(task):
             raise ValueError("请先提高执行预算")
         if run and run["status"] == "awaiting_approval" and mode not in ("execute", "auto"):
             raise ValueError("请先处理待审批操作，或用 /watch 提问")
@@ -355,7 +367,7 @@ class InteractiveSession:
                 instruction = "处理排队的用户指令。"
         if task["status"] in {"completed", "blocked"} and not (instruction and instruction.strip()) and not resumable:
             raise ValueError("请输入新的修改意见，以继续当前任务。")
-        if mode == "execute" and task["model_calls_used"] >= task["max_model_calls"]:
+        if mode == "execute" and task_exhausted(task):
             raise ValueError("预算已用尽，请先用 /budget 提高预算。")
         if self.interactive:
             background.launch(task["id"], instruction, mode=mode)
@@ -394,8 +406,10 @@ class InteractiveSession:
             if old["task_id"] is not None or old["status"] != "completed":
                 raise ValueError("请指定已完成的快速问答编号")
             repo_path, thread_id = old["repo_path"], old["thread_id"]
+            permission_mode = old["permission_mode"]
         else:
             repo_path = ask_repo_path(self.repo_path)
+            permission_mode = self.permission_mode
         question = question or text_prompt("问题：").strip()
         if not question:
             raise ValueError("请输入问题")
@@ -403,7 +417,8 @@ class InteractiveSession:
         print("正在启动运行…", flush=True)
         result, run_id = run_with_progress(
             lambda started: run_agent(question, repo_path, files, thread_id=thread_id,
-                                      on_run_started=started),
+                                      on_run_started=started,
+                                      permission_mode=permission_mode),
         )
         show_result(result)
         if run_id is not None:
@@ -478,6 +493,33 @@ class InteractiveSession:
         argument = argument.strip()
         if not command.startswith("/"):
             self._run(line)
+        elif command in ("/snapshot","/undo"):
+            from app.execution.operator_actions import snapshot
+            number,_,path = argument.partition(" ")
+            run_id = positive_id(number)
+            path = path.strip() or None
+            data = snapshot(run_id,path)
+            print(data["patch"] if path else json.dumps(data,ensure_ascii=False,indent=2))
+            if command=="/undo" and input("将恢复写入前内容，单文件操作也可能含命令或外部变化。输入 YES 确认：").strip()=="YES":
+                print(snapshot(run_id,path,undo=True,candidate=bool(path)))
+        elif command=="/memory":
+            from app.agent.context import memory
+            from app.execution.operator_actions import workspace
+            from app.workspace import resolve_workspace
+            root = (workspace(task_id=self.task_id) if self.task_id else
+                    workspace(run_id=self.quick_id) if self.quick_id else
+                    resolve_workspace(ask_repo_path(self.repo_path)))
+            if argument:
+                scope,_,rest = argument.partition(" ")
+                action,_,body = rest.strip().partition(" ")
+                identifier = None
+                if action in {"edit","delete","pause","accept"}:
+                    number,_,body = body.partition(" ")
+                    identifier = positive_id(number)
+                if action=="suggest":
+                    raise ValueError("请用 add 添加记忆")
+                memory.change(root,action,scope,body,identifier)
+            print(json.dumps(memory.listing(root),ensure_ascii=False,indent=2))
         elif command in ("/audit","/interrupt","/discuss"):
             self._run(argument or ("请审计当前目标与进度并汇报，保持暂停。" if command=="/audit" else ""),command[1:])
         elif command == "/turn-budget":
@@ -499,10 +541,22 @@ class InteractiveSession:
         elif command == "/goal":
             from app.execution.runner import start_task
             task,_ = self._task_and_last_run()
-            self.task_id=start_task(task["repo_path"],argument,thread_id=task["thread_id"])
+            self.task_id=start_task(task["repo_path"],argument,thread_id=task["thread_id"],
+                                    permission_mode=task["permission_mode"])
             self._subscribe(self.task_id)
             print(f"会话 #{task['thread_id']} · 新目标 #{self.task_id}")
             self._run()
+        elif command == "/permissions":
+            from app.security.permissions import validate
+            from app.execution.runner import change_task_permissions
+            if not argument:
+                print("当前权限：" + ("完全访问" if self.permission_mode == "full" else "按需审批"))
+                return True
+            validate(argument)
+            if self.task_id is not None:
+                change_task_permissions(self.task_id, argument)
+            self.permission_mode = argument
+            print("权限已设为：" + ("完全访问" if argument == "full" else "按需审批"))
         elif command == "/python":
             from app.integrations.python_env import listing, choose, inspect_environment
             from app.execution.background import busy
@@ -568,10 +622,11 @@ class InteractiveSession:
             self.open_task(positive_id(argument) if argument and argument != "--all" else None,
                            all_repos=argument == "--all")
         elif command == "/new":
-            self.task_id = create_task_interactively(self.repo_path)
+            self.task_id = create_task_interactively(self.repo_path, self.permission_mode)
             self._subscribe(self.task_id)
             task, _ = self._task_and_last_run()
             self.repo_path = task["repo_path"]
+            self.permission_mode = task["permission_mode"]
             print(f"任务编号：{self.task_id}")
             self._run()
         elif command == "/follow":
@@ -590,7 +645,7 @@ class InteractiveSession:
             from app.persistence.db import increase_task_budget
 
             task, _ = self._task_and_last_run()
-            increase_task_budget(task["id"], int(argument or input("新的总预算：")))
+            increase_task_budget(task["id"], int(argument or input("新的执行总上限（0 不限）：")))
             self._status()
         elif command == "/approve":
             self._approve(positive_id(argument) if argument else None)

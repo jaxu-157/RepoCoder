@@ -5,7 +5,7 @@ from typing import Literal
 from langchain.tools import ToolRuntime, tool
 from app.agent.context import WorkspaceContext
 from app.agent.assistants import spawn, children, child, notify_child
-from app.config import MAX_COMMAND_SECONDS
+from app.config import MAX_COMMAND_SECONDS, MAX_CHILD_MODEL_CALLS
 from app.execution.jobs import job_info, JobStopped, wake_for_deadline
 from app.persistence.coordination import rows, control, stop_requested, inbox
 
@@ -32,9 +32,10 @@ def _wait(ctx, fetch, seconds, *, watch_deadline=False):
 
 @tool
 def spawn_agent(task:str,runtime:ToolRuntime[WorkspaceContext],
-                sandbox:Literal["inherit","readonly","isolated"]="inherit",budget:int=30)->dict:
-    """由执行 Agent 分派独立子任务。task 应写明必要背景、目标、边界和验证要求，子 Agent 不继承对话。最多 3 个并发，每个预算 1 到 30 次，共享总预算。inherit 复用权限，readonly 禁网只读，isolated 独立身份仍共用仓库。"""
-    return spawn(runtime.context,task,sandbox,budget)
+                sandbox:Literal["inherit","readonly","isolated"]="inherit",budget:int=MAX_CHILD_MODEL_CALLS,
+                profile:Literal["general","coding","research","computer_use"]="general")->dict:
+    """由执行 Agent 分派独立子任务。task 应写明必要背景、目标、边界和验证要求，子 Agent 不继承对话。最多 6 个并发，每个预算 1 到 100 次，默认 100 次，共享执行总预算与单轮预算。inherit 复用权限，readonly 禁网只读，isolated 独立身份仍共用仓库。research 只读无命令，coding 用仓库工具，computer_use 仅桌面，须完全访问和 inherit，独占至结束。"""
+    return spawn(runtime.context,task,sandbox,budget,profile)
 
 
 @tool

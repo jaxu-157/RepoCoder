@@ -6,18 +6,21 @@ from . import db
 
 
 def start_run(repo_path: str, question: str, task_id: int | None = None,
-              external_files: list[dict] | None = None, *, thread_id=None) -> int:
+              external_files: list[dict] | None = None, *, thread_id=None,
+              permission_mode: str = "ask", model_profile: str = "") -> int:
+    from app.security.permissions import validate
+    validate(permission_mode)
     db.init_db()
 
     conn = sqlite3.connect(db.DB_PATH)
     try:
         cursor = conn.execute(
             """
-            INSERT INTO runs (task_id, repo_path, question, external_files, status, trigger_type)
-            VALUES (?, ?, ?, ?, ?, 'user')
+            INSERT INTO runs (task_id, repo_path, question, external_files, permission_mode, status, trigger_type, model_profile)
+            VALUES (?, ?, ?, ?, ?, ?, 'user', ?)
             """,
             (task_id, repo_path, question,
-             json.dumps(external_files or [], ensure_ascii=False), "running"),
+             json.dumps(external_files or [], ensure_ascii=False), permission_mode, "running", model_profile),
         )
         if task_id is None:
             from .threads import link_quick
@@ -46,9 +49,9 @@ def start_task_run(task_id: int, repo_path: str, question: str,
             WHERE task_id=? AND status='running' AND agent_id IN
               (SELECT id FROM agents WHERE lifecycle='temporary')""", (task_id,))
         cursor = conn.execute(
-            "INSERT INTO runs (task_id, repo_path, question, status, start_model_calls, trigger_type) "
-            "VALUES (?, ?, ?, 'running', ?, 'user')",
-            (task_id, repo_path, question, start_model_calls),
+            "INSERT INTO runs (task_id, repo_path, question, permission_mode, status, start_model_calls, trigger_type) "
+            "VALUES (?, ?, ?, (SELECT permission_mode FROM tasks WHERE id=?), 'running', ?, 'user')",
+            (task_id, repo_path, question, task_id, start_model_calls),
         )
         conn.execute("""UPDATE jobs SET status='interrupted',finished=strftime('%s','now')
             WHERE task_id=? AND status IN ('queued','running','starting','stopping')
@@ -138,8 +141,8 @@ def get_run(run_id: int) -> dict:
     conn.row_factory = sqlite3.Row
     try:
         row = conn.execute(
-            "SELECT id, turn_id, next_task_id, (SELECT thread_id FROM turns WHERE id=runs.turn_id) AS thread_id, task_id, agent_id, trigger_type, repo_path, question, external_files, approval_request, "
-            "start_model_calls, status, answer, draft_answer, error, model_calls, created_at, finished_at "
+            "SELECT id, turn_id, next_task_id, (SELECT thread_id FROM turns WHERE id=runs.turn_id) AS thread_id, task_id, agent_id, trigger_type, repo_path, question, external_files, permission_mode, approval_request, "
+            "start_model_calls, status, answer, draft_answer, error, model_calls, created_at, finished_at, model_profile "
             "FROM runs WHERE id = ?", (run_id,),
         ).fetchone()
         if row is None:

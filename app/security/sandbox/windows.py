@@ -309,18 +309,20 @@ def _run_one_process(
 
 
 def run_host_process(argv: list[str], cwd: Path, timeout: int,
-                     environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+                     environment: dict[str, str], *,
+                     runtime: Runtime | None = None,
+                     input_text: str = "") -> subprocess.CompletedProcess[str]:
     """Run a human-approved or fixed broker command in a kill-on-close job."""
     if os.name != "nt" or not argv:
         raise SandboxError("宿主命令需要 Windows 和非空参数")
     root = cwd.resolve(strict=True)
-    executable = _resolve_executable(argv[0], root)
+    executable = _resolve_executable(argv[0], root, runtime)
     launcher = _launcher_path()
     if launcher.is_relative_to(root):
         raise SandboxError("沙箱启动器位于目标仓库内")
     command = [str(launcher), "--run-host", str(root), str(executable), *argv[1:]]
     result = _launch_command(
-        command, cwd=root, env=environment, shell=False, input="",
+        command, cwd=root, env=environment, shell=False, input=input_text,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=timeout,
     )
