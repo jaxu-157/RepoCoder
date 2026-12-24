@@ -7,7 +7,7 @@ GROUPS = {
     "documents": (r"pdf|ppt|docx|幻灯片|文档|课件", {"read_pdf_page","read_docx","read_pptx_slide"}),
     "web": (r"网页|上网|网络|在线|下载|网址|https?://|web|browser|浏览器", {"download_public_file","read_webpage"}),
     "python": (r"python|环境|安装|依赖|训练|pip|conda", {"select_python_environment","inspect_python_environment","list_python_environments","install_dependency"}),
-    "extend": (r"工具|扩展|skill|tool", {"create_task_tool_draft","revise_task_tool_draft","save_task_tool_tests","activate_task_tool_draft","create_task_skill"}),
+    "extend": (r"工具|扩展|skill|tool|修订|学习", {"create_task_tool_draft","revise_task_tool_draft","save_task_tool_tests","activate_task_tool_draft","create_task_skill","revise_user_skill"}),
 }
 
 

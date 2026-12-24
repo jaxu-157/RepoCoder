@@ -117,7 +117,18 @@ def _record(graph, graph_input, context, config, run_id, saved_ids):
         return ApprovalPending(run_id, request, context.task_id)
     if final_state is None:
         raise RuntimeError("Agent 没有返回状态")
-    if final_state.get("decision") == "completed":
+    decision = final_state.get("decision")
+    verification = final_state.get("verification") or []
+    has_failed_check = any(v.get("status") == "failed" for v in verification)
+    plan = final_state.get("plan") or []
+    plan_finished = bool(plan) and all(step.get("status") == "completed" for step in plan)
+    all_verified = bool(verification) and all(v.get("status") == "passed" for v in verification)
+    waiting_succeeded = (
+        decision == "waiting"
+        and not has_failed_check
+        and (all_verified or plan_finished or bool(final_state.get("evidence_ids")))
+    )
+    if decision == "completed":
         from app.agent.context.memory import learn
         from app.persistence.db import get_tool_calls
         records = get_tool_calls(run_id)
@@ -125,6 +136,7 @@ def _record(graph, graph_input, context, config, run_id, saved_ids):
         if context.task_id and not context.readonly:
             import logging
             from app.computer import experience
+            from app.integrations import skills
             from app.tools.dynamic import reuse
             try:
                 experience.learn(context.objective+" "+final_state.get("turn_request",""),
@@ -136,4 +148,41 @@ def _record(graph, graph_input, context, config, run_id, saved_ids):
                     reuse.learn(context.task_id,records)
                 except Exception:
                     logging.exception("可复用工具评估未完成")
+            try:
+                skills.evaluate_and_promote(
+                    context.task_id,
+                    records,
+                    succeeded=True,
+                    allow_promote=not context.external_files,
+                )
+            except Exception:
+                logging.exception("Skill 评估与晋升未完成")
+    elif waiting_succeeded and context.task_id and not context.readonly:
+        import logging
+        from app.integrations import skills
+        from app.persistence.db import get_tool_calls
+        try:
+            records = get_tool_calls(run_id)
+            skills.evaluate_and_promote(
+                context.task_id,
+                records,
+                succeeded=True,
+                allow_promote=not context.external_files,
+            )
+        except Exception:
+            logging.exception("waiting 状态 Skill 评估与晋升未完成")
+    elif (decision in ("blocked", "budget_limited", "failed", "exhausted") or (decision == "waiting" and has_failed_check)) and context.task_id and not context.readonly:
+        import logging
+        from app.integrations import skills
+        from app.persistence.db import get_tool_calls
+        try:
+            records = get_tool_calls(run_id)
+            skills.evaluate_and_promote(
+                context.task_id,
+                records,
+                succeeded=False,
+                allow_promote=False,
+            )
+        except Exception:
+            logging.exception("失败任务 Skill 评估未完成")
     return final_state

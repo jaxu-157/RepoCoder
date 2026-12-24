@@ -12,7 +12,10 @@ from dotenv import load_dotenv
 
 from app.config import positive_int_env
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+try:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+except PermissionError:
+    pass
 
 ENDPOINTS = {
     "deepseek": "https://api.deepseek.com",

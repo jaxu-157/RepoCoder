@@ -24,6 +24,7 @@ COMMANDS = {
     "/watch-budget": "提高监管总预算，如 /watch-budget 200",
     "/python": "列出当前仓库环境，/python inspect 检测 GPU，/python 编号 或 /python auto 切换",
     "/permissions": "查看或切换权限模式：/permissions ask 或 /permissions full",
+    "/learning": "查看或切换失败学习挡位：/learning off|low|medium|high",
     "/help": "查看交互命令",
     "/tasks": "列出任务，可加 --all",
     "/resume": "选择历史任务，也可以输入 /resume 12",
@@ -557,6 +558,17 @@ class InteractiveSession:
                 change_task_permissions(self.task_id, argument)
             self.permission_mode = argument
             print("权限已设为：" + ("完全访问" if argument == "full" else "按需审批"))
+        elif command == "/learning":
+            from app.agent.workflow.strategy import learning_mode, save_learning_settings
+            labels = {"off": "停止（off）", "low": "低（low）", "medium": "中（medium）", "high": "高（high）"}
+            aliases = {"停止": "off", "关": "off", "低": "low", "中": "medium", "高": "high"}
+            if not argument:
+                cur = learning_mode()
+                print("当前失败学习挡位：" + labels.get(cur, cur))
+                return True
+            target = aliases.get(argument.strip(), argument.strip().lower())
+            saved = save_learning_settings(learning_mode_value=target)["learning_mode"]
+            print("失败学习挡位已设为：" + labels.get(saved, saved))
         elif command == "/python":
             from app.integrations.python_env import listing, choose, inspect_environment
             from app.execution.background import busy
@@ -698,6 +710,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="示例：python cli.py task list  |  python cli.py resume 12",
     )
     parser.add_argument("-C", "--repo", metavar="PATH", help="指定默认工作仓库和历史筛选范围")
+    parser.add_argument("--learning", choices=("off", "low", "medium", "high"), help="设置失败学习挡位（off/low/medium/high）")
     commands = parser.add_subparsers(dest="command", metavar="命令")
     task = commands.add_parser("task", help="查看任务记录")
     task_commands = task.add_subparsers(dest="task_command", required=True, metavar="操作")
@@ -722,6 +735,9 @@ def main(argv=None) -> int:
             from app.workspace import resolve_workspace
 
             repo_path = str(resolve_workspace(args.repo))
+        if args.learning:
+            from app.agent.workflow.strategy import save_learning_settings
+            save_learning_settings(learning_mode_value=args.learning)
         session = InteractiveSession(repo_path)
         if args.command == "task":
             session.list_tasks(all_repos=args.all)

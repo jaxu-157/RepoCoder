@@ -33,6 +33,89 @@ POLICY = ("按当前目标选择成本低且可靠的方法。失败先查已生
           "不得修改自身运行框架、权限或绕开限制。仅在确需用户输入或无安全路径时报告具体阻塞。")
 
 
+import json
+from app.persistence.storage import trusted_data_dir
+
+LEARNING_MODES = ("off", "low", "medium", "high")
+LEARNING_TOOLS = frozenset({
+    "load_skill",
+    "read_skill_resource",
+    "read_webpage",
+    "create_task_skill",
+    "revise_user_skill",
+})
+SETTINGS_FILE = trusted_data_dir() / "learning_settings.json"
+
+
+def _read_settings_file() -> dict:
+    if not SETTINGS_FILE.is_file():
+        return {}
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def get_learning_settings() -> dict:
+    """Return effective learning_mode and max_route_pivots (env override > saved file > defaults)."""
+    return {
+        "learning_mode": learning_mode(),
+        "max_route_pivots": max_route_pivots(),
+    }
+
+
+def save_learning_settings(
+    *, learning_mode_value: str | None = None, max_route_pivots_value: int | None = None
+) -> dict:
+    """Persist learning_mode and max_route_pivots to trusted data dir for GUI/CLI/worker sharing."""
+    current = _read_settings_file()
+    if learning_mode_value is not None:
+        cleaned = str(learning_mode_value).strip().lower()
+        if cleaned not in LEARNING_MODES:
+            raise ValueError(f"学习强度必须为 {', '.join(LEARNING_MODES)} 之一")
+        current["learning_mode"] = cleaned
+    if max_route_pivots_value is not None:
+        pivots = int(max_route_pivots_value)
+        if not 1 <= pivots <= 10:
+            raise ValueError("最大换路次数必须在 1 到 10 之间")
+        current["max_route_pivots"] = pivots
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SETTINGS_FILE)
+    return {
+        "learning_mode": current.get("learning_mode", "medium"),
+        "max_route_pivots": int(current.get("max_route_pivots", 5)),
+    }
+
+
+def learning_mode() -> str:
+    """Return configured failure-learning aggressiveness: off | low | medium | high."""
+    env_raw = os.getenv("REPOCODER_LEARNING_MODE", "").strip().lower()
+    if env_raw in LEARNING_MODES:
+        return env_raw
+    saved = str(_read_settings_file().get("learning_mode", "")).strip().lower()
+    return saved if saved in LEARNING_MODES else "medium"
+
+
+def max_route_pivots() -> int:
+    """Maximum distinct stalled routes allowed before escalating to stop/report."""
+    env_raw = os.getenv("REPOCODER_MAX_ROUTE_PIVOTS", "").strip()
+    if env_raw:
+        try:
+            return max(1, int(env_raw))
+        except ValueError:
+            pass
+    saved = _read_settings_file().get("max_route_pivots")
+    if saved is not None:
+        try:
+            return max(1, int(saved))
+        except (TypeError, ValueError):
+            pass
+    return 5
+
+
 def max_recovery_attempts() -> int:
     """Generous configurable recovery cap so the agent stays autonomous instead of stopping early."""
     raw = os.getenv("REPOCODER_MAX_RECOVERY_ATTEMPTS", "12").strip()
@@ -160,6 +243,11 @@ def track_strategies(previous, messages):
         elif observe(record).outcome in ("ok", "completed"):
             if route in table:
                 table.pop(route, None)
+            if _is_learning_record(record):
+                # Cool down pre-learning stall pressure so the newly learned approach gets a fair runway.
+                for item in table.values():
+                    if item.get("failures", 0) >= 2:
+                        item["failures"] = max(1, item["failures"] - 1)
     return list(table.values())[-8:]
 
 
@@ -210,17 +298,67 @@ def extract_facts(previous, messages):
     return facts[-12:]
 
 
-def guidance(rows, failed_strategies=None, verified_facts=None, criteria=None):
+def _is_learning_record(record: dict) -> bool:
+    name = record.get("tool_name", "")
+    if name in LEARNING_TOOLS:
+        return True
+    if name == "mcp_desktop_window":
+        act = str((record.get("arguments") or {}).get("action", "")).lower()
+        return act in ("manual", "guide", "search_help")
+    return False
+
+
+def needs_learning(rows, failed_strategies=None, *, mode: str | None = None) -> bool:
+    """Trigger Learn-First according to configured learning_mode (off/low/medium/high)."""
+    active_mode = (mode or learning_mode()).strip().lower()
+    if active_mode == "off":
+        return False
+    strategies = [s for s in (failed_strategies or []) if isinstance(s, dict)]
+    stalled = [s for s in strategies if s.get("failures", 0) >= 2]
+    max_single = max((s.get("failures", 0) for s in strategies), default=0)
+    non_test_failures = [
+        r for r in (rows or [])
+        if r.get("kind") not in ("permission", "uncertain", "test")
+    ]
+    if active_mode == "high":
+        # Aggressive: learn as soon as 1 route stalls (>=2) or >=2 non-test failures appear
+        return max_single >= 2 or len(non_test_failures) >= 2
+    if active_mode == "low":
+        # Conservative: allow multiple pivots first; only learn on deep stall (>=4 routes or >=5 single)
+        return len(stalled) >= 4 or max_single >= 5
+    # Default "medium": allow 1-2 route pivots, then learn on >=2 stalled routes or >=3 single-route failures
+    return len(stalled) >= 2 or max_single >= 3
+
+
+def guidance(rows, failed_strategies=None, verified_facts=None, criteria=None, *, mode: str | None = None):
     lines = [f'{r["tool"]} {r.get("variant") or ""}（此前失败，仅供参考）：{HINTS[r["kind"]]}'
              for r in (rows or [])[-4:]]
     stalled_routes = [s for s in (failed_strategies or []) if s.get("failures", 0) >= 2]
+    pivot_cap = max_route_pivots()
     if stalled_routes:
-        lines.append("【策略级纠错——以下路线已连续受阻，必须更换路线，禁止继续在同路线微调参数】：")
-        for s in stalled_routes[-3:]:
+        if len(stalled_routes) >= pivot_cap:
+            lines.append(
+                f"【已达最大换路上限（{len(stalled_routes)}/{pivot_cap} 条路线均受阻）】：禁止继续盲目换路试探。"
+                "若尚未查阅 Skill/官方文档请先完成一次只读学习，否则直接向用户清晰汇总已尝试路线与具体阻塞点："
+            )
+        else:
+            lines.append(
+                f"【策略级纠错——已受阻路线 {len(stalled_routes)}/{pivot_cap}，必须更换新路线，禁止在同路线微调参数】："
+            )
+        for s in stalled_routes[-pivot_cap:]:
             route = s["route"]
             pivot = ROUTE_PIVOTS.get(route, f"路线 {route} 已连续失败 {s['failures']} 次，请改用其他替代路径。")
             lines.append(f"- {route}（失败 {s['failures']} 次）：{pivot}")
         lines.append("若对当前软件快捷键或对话框操作不确定，先调用 window(action='guide'/'manual'/'search_help') 查技巧或官方帮助，再换路线执行。")
+    active_mode = (mode or learning_mode()).strip().lower()
+    if needs_learning(rows, failed_strategies, mode=active_mode):
+        lines.append(
+            f"【先学习再试探（Learn-First / 强度={active_mode}）——停止盲试】："
+            "当前已多次受阻或换路线仍未打通。下一步先暂停重复试探，优先获取可靠依据："
+            "1）检查可用 Skill（load_skill）或查阅项目/官方文档、公开网页（discover_tools('web') / read_webpage / 官方帮助）；"
+            "2）核对具体报错、源码定义或环境前置条件后再制定新方案；"
+            "3）若验证出可复用流程或专用处理函数，可用 discover_tools('extend') 沉淀为任务 Skill（create_task_skill）、修订低分用户 Skill（revise_user_skill）或构建沙箱动态工具。"
+        )
     if verified_facts:
         lines.append("【已核实的阶段性事实——直接复用，不要重复查询已确认内容】：")
         for f in verified_facts[-6:]:

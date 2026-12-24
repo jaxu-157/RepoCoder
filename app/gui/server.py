@@ -74,6 +74,10 @@ class PermissionRequest(BaseModel):
     permission_mode: Literal["ask", "full"]
 
 
+class LearningSettingsRequest(BaseModel):
+    learning_mode: Literal["off", "low", "medium", "high"]
+
+
 class UndoRequest(BaseModel):
     path: str | None = None
     candidate: bool = False
@@ -308,9 +312,20 @@ def create_app(dist: Path | None = None, *, detached=False) -> FastAPI:
 
     @app.get("/api/capabilities")
     def capabilities():
-        from app.tools.dynamic.promotion import shared_catalog
         from app.computer.experience import listing
-        return {"tools": shared_catalog(), "techniques":listing()}
+        from app.tools.dynamic.promotion import shared_catalog
+        return {"tools": shared_catalog(), "techniques": listing()}
+
+    @app.get("/api/learning-settings")
+    def learning_settings():
+        from app.agent.workflow.strategy import get_learning_settings
+        return {"learning_mode": get_learning_settings()["learning_mode"]}
+
+    @app.post("/api/learning-settings")
+    def update_learning_settings(request: LearningSettingsRequest):
+        from app.agent.workflow.strategy import save_learning_settings
+        saved = save_learning_settings(learning_mode_value=request.learning_mode)
+        return {"learning_mode": saved["learning_mode"]}
 
     @app.post("/api/capabilities/{name}/{action}")
     def change_capability(name: str, action: Literal["enable","disable"]):

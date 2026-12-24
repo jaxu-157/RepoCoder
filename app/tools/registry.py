@@ -16,7 +16,12 @@ from app.tools.dependencies import (
     install_dependency_tool, list_python_environments, inspect_python_environment,
     select_python_environment,
 )
-from app.tools.skills import create_task_skill_tool, load_skill_tool, read_skill_resource_tool
+from app.tools.skills import (
+    create_task_skill_tool,
+    load_skill_tool,
+    read_skill_resource_tool,
+    revise_user_skill_tool,
+)
 from app.tools.external import (
     list_external_files_tool, read_external_file_tool, replace_external_text_tool,
 )
@@ -64,7 +69,7 @@ def tools_for_context(context: WorkspaceContext) -> list:
 def _registered(context: WorkspaceContext) -> list:
     tools = list(BASE_TOOLS)
     if context.task_id is not None:
-        tools.extend([update_plan_tool, create_task_skill_tool, *PARALLEL_TOOLS])
+        tools.extend([update_plan_tool, create_task_skill_tool, revise_user_skill_tool, *PARALLEL_TOOLS])
     if context.external_files:
         files = [grant for grant in context.external_files if grant.kind == "file"]
         directories = [grant for grant in context.external_files if grant.kind == "directory"]

@@ -61,7 +61,7 @@ function usePoll(path, interval, version) {
 const modes = {auto:"服务默认",off:"关闭",on:"开启",minimal:"极低",low:"低",medium:"中",high:"高",xhigh:"极高",max:"最高"};
 const roleNames = {execution:"执行",summary:"摘要",review:"验收",subagent:"子 Agent",approval:"审批",discussion:"讨论",supervisor:"监管"};
 
-function ModelPicker({catalog, value, disabled, onChange}) {
+function ModelPicker({catalog, value, disabled, onChange, learningMode, learningDisabled, onLearningChange}) {
   if (!catalog) return null;
   if (!catalog.models.length) return <span>请在 .env 配置模型</span>;
   const [id,mode] = (value || catalog.default).split(":");
@@ -80,6 +80,14 @@ function ModelPicker({catalog, value, disabled, onChange}) {
       disabled={disabled || current.modes.length===1}
       onChange={e=>onChange(id+":"+e.target.value)}>
       {current.modes.map(m=><option key={m} value={m}>{modes[m]}</option>)}
+    </select></label>}
+    {onLearningChange && <label>学习<select aria-label="学习强度" value={learningMode || "medium"}
+      disabled={learningDisabled}
+      onChange={e=>onLearningChange(e.target.value)}>
+      <option value="off">停止</option>
+      <option value="low">低</option>
+      <option value="medium">中</option>
+      <option value="high">高</option>
     </select></label>}
     {roles.length>0 && <details><summary>独立配置 · {roles.length}</summary>
       {roles.map(([role,choice])=>{
@@ -553,7 +561,7 @@ function TaskTools({taskId, busy, version, onPromote}) {
   }
 
   return <div className="task-tools">
-    <p className="muted">通过验证的部分纯数据转换会自动共享。文件、命令和网络工具需人工审查。停用后，后续调用不再使用该工具。</p>
+    <p className="muted">通过验证的部分纯数据转换会自动共享；停用后，后续调用不再使用该工具。</p>
     {catalog.error && <p role="alert">{catalog.error}</p>}
     <h3>共享工具 · {catalog.value?.tools.length ?? 0}</h3>
     {catalog.value?.tools.map(t=><div key={t.name} className="capability">
@@ -664,6 +672,7 @@ function App() {
   const [showSidebar, setShowSidebar] = useState(false);
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [showTaskTools, setShowTaskTools] = useState(false);
+  const learningSettings = usePoll("learning-settings", 0, version);
   const mid = useRef();
   const homeResult = usePoll("home", 1500, version);
   const home = homeResult.value || emptyHome;
@@ -894,7 +903,10 @@ function App() {
           {!watching && <ModelPicker catalog={models.value} value={isNew ? modelProfile : task?.model_profile}
             disabled={saving || (!isNew && (busy || awaiting || info?.supervising || !activeTask))}
             onChange={choice=>isNew ? setModelProfile(choice)
-              : act(()=>api("tasks/"+taskId+"/model",{model_profile:choice}))}/>}
+              : act(()=>api("tasks/"+taskId+"/model",{model_profile:choice}))}
+            learningMode={learningSettings.value?.learning_mode || "medium"}
+            learningDisabled={saving}
+            onLearningChange={mode=>act(()=>api("learning-settings",{learning_mode:mode}))}/>}
           <textarea aria-label={isNew ? "任务指令" : "补充指令"} value={prompt}
             disabled={saving || (!isNew && !activeTask)} onChange={e => setPrompt(e.target.value)}
             placeholder={isNew ? "想问什么，或者希望我做什么？" : watching

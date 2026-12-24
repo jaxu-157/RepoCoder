@@ -193,6 +193,109 @@ class SkillTests(unittest.TestCase):
             self.assertIn("Read the failing test", fake.messages[1].content)
             self.assertEqual(fake.messages[2].content, "$fix-python 修复异常")
 
+    def test_skill_evaluation_promotion_demotion_time_decay_and_revision(self):
+        from datetime import datetime, timedelta, timezone
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            task_root = root / "task_skills"
+            user_root = root / "user_skills"
+            general_root = root / "general"
+            general_root.mkdir()
+            t0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+
+            with patch.object(skills, "TASK_SKILLS_ROOT", task_root), patch.object(
+                skills, "USER_SKILLS_ROOT", user_root
+            ), patch.object(skills, "SKILLS_ROOT", general_root):
+                # 1. Clean task skill promotes into persistent user_skills on verified completion
+                skills.create_task_skill(
+                    11, "pytest-debug", "Debug failing pytest cases.", "Run pytest -k failing_case first."
+                )
+                # Secret-bearing skill must be rejected from promotion
+                skills.create_task_skill(
+                    11, "leaky-skill", "Bad skill", "Use api_key=sk-1234567890abcdef123456 to call API."
+                )
+                res = skills.evaluate_and_promote(11, [], succeeded=True, allow_promote=True, now=t0)
+                promoted_names = [p["name"] for p in res["promoted"]]
+                self.assertIn("pytest-debug", promoted_names)
+                self.assertNotIn("leaky-skill", promoted_names)
+                self.assertTrue((user_root / "pytest-debug" / "SKILL.md").is_file())
+                # Visible across other tasks (task 99) via persistent user_skills
+                self.assertIn("pytest-debug", skills.skill_catalog(99))
+
+                # 2. Repeated failures lower evaluation -> needs_revision -> demoted
+                load_rec = [{"tool_name": "load_skill", "status": "success", "arguments": {"name": "pytest-debug"}}]
+                r1 = skills.evaluate_and_promote(12, load_rec, succeeded=False, allow_promote=False, now=t0)
+                self.assertEqual(r1["evaluated"][0]["status"], "active")  # 1/2 -> (1+1)/(2+2)=0.50
+                r2 = skills.evaluate_and_promote(13, load_rec, succeeded=False, allow_promote=False, now=t0)
+                self.assertEqual(r2["evaluated"][0]["status"], "needs_revision")  # 1/3 -> 2/5=0.40
+                self.assertIn("需修订", skills.skill_catalog(99))
+                r3 = skills.evaluate_and_promote(14, load_rec, succeeded=False, allow_promote=False, now=t0)
+                self.assertEqual(r3["evaluated"][0]["status"], "demoted")  # 1/4 -> 2/6=0.3333 < 0.35
+                # Demoted skill is excluded from default catalog
+                self.assertNotIn("pytest-debug", skills.skill_catalog(99))
+
+                # 3. Revising the demoted skill updates content and recovers score to active
+                revised = skills.revise_user_skill(
+                    "pytest-debug",
+                    "Debug failing pytest cases with verbose traceback.",
+                    "Run pytest -vv --tb=short -k failing_case, then inspect fixtures.",
+                    reason="原步骤缺少 --tb=short 导致日志过长",
+                    now=t0,
+                )
+                self.assertEqual(revised["status"], "active")
+                self.assertGreaterEqual(revised["score"], skills.REVISION_THRESHOLD)
+                self.assertEqual(revised["revisions"], 1)
+                self.assertIn("pytest-debug", skills.skill_catalog(99))
+
+                # 4. Time decay reduces score after > 90 days of inactivity
+                fresh_score = skills.evaluate_score(revised, now=t0)
+                aged_score = skills.evaluate_score(revised, now=t0 + timedelta(days=270))
+                self.assertLess(aged_score, fresh_score)
+
+    def test_strategy_learn_first_modes_pivots_and_cooldown(self):
+        from langchain.messages import ToolMessage
+        from app.agent.workflow import strategy
+
+        single_row = [{"tool": "run_command", "kind": "test", "route": "shell_command"}]
+        one_stalled = [{"route": "shell_command", "failures": 2}]
+        two_stalled = [
+            {"route": "shell_command", "failures": 2},
+            {"route": "file_edit", "failures": 2},
+        ]
+        four_stalled = [
+            {"route": f"r{i}", "failures": 2} for i in range(4)
+        ]
+        five_stalled = [
+            {"route": f"r{i}", "failures": 2} for i in range(5)
+        ]
+
+        # off: never triggers
+        self.assertFalse(strategy.needs_learning(single_row, five_stalled, mode="off"))
+        # high: triggers immediately on 1st stalled route
+        self.assertTrue(strategy.needs_learning(single_row, one_stalled, mode="high"))
+        # medium (default): does not trigger on 1 stalled route, triggers on 2 stalled routes
+        self.assertFalse(strategy.needs_learning(single_row, one_stalled, mode="medium"))
+        self.assertTrue(strategy.needs_learning(single_row, two_stalled, mode="medium"))
+        # low: does not trigger on 2 stalled routes, triggers on 4 stalled routes
+        self.assertFalse(strategy.needs_learning(single_row, two_stalled, mode="low"))
+        self.assertTrue(strategy.needs_learning(single_row, four_stalled, mode="low"))
+
+        # Max route pivots (default 5) notice appears when 5 routes stall
+        text_mid = strategy.guidance(single_row, two_stalled, mode="medium")
+        self.assertIn("2/5", text_mid)
+        self.assertIn("先学习再试探", text_mid)
+        text_cap = strategy.guidance(single_row, five_stalled, mode="medium")
+        self.assertIn("已达最大换路上限（5/5", text_cap)
+
+        # Successful learning tool cools down prior stalled route failure counts
+        msgs = [
+            AIMessage(content="", tool_calls=[{"name": "load_skill", "args": {"name": "fix-python"}, "id": "c1"}]),
+            ToolMessage(content='{"name":"fix-python","content":"steps"}', tool_call_id="c1", name="load_skill", status="success"),
+        ]
+        cooled = strategy.track_strategies(two_stalled, msgs)
+        self.assertTrue(all(item["failures"] == 1 for item in cooled))
+
 
 if __name__ == "__main__":
     unittest.main()
