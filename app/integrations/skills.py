@@ -495,7 +495,9 @@ def read_skill_resource(
     if path.stat().st_size > MAX_RESOURCE_BYTES:
         raise ValueError("Skill 资源文件过大")
     if start_char < 0 or not 1 <= max_chars <= 30_000:
-        raise ValueError("读取范围不合法")
+        raise ValueError(
+            f"读取范围不合法：start_char 必须 >= 0，max_chars 必须在 1 到 30000 之间（当前 start_char={start_char}, max_chars={max_chars}）"
+        )
     content = path.read_text(encoding="utf-8")
     chunk = content[start_char:start_char + max_chars]
     end = start_char + len(chunk)

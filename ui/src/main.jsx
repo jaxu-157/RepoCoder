@@ -293,10 +293,20 @@ function Snapshot({id, busy}) {
 
 function RunEntry({run, latest, busy, approve, version, interrupted, pendingTools}) {
   const status = interrupted ? "interrupted" : run.status;
+  const updates = run.progress_updates || [];
+  const collapseUpdates = status !== "running" && updates.length > 3;
+  const renderUpdates = () => <div className="progress-feed">
+    {updates.map((item, idx) => <div className="progress-note markdown" key={idx}>
+      <ReactMarkdown>{item.text}</ReactMarkdown>
+    </div>)}
+  </div>;
   return <article className="run">
     <div className="user-message"><div>{run.question}</div></div>
     <div className="run-meta"><span className="small-mark"><Code2 size={15}/></span><strong>RepoCoder</strong><Status value={status === "completed" ? "replied" : status}/>
       {run.trigger_type === "user" && <small>权限：{run.permission_mode === "full" ? "完全访问" : "按需审批"}</small>}</div>
+    {updates.length > 0 && (collapseUpdates
+      ? <details className="progress-history"><summary>执行过程播报 <span>{updates.length}</span></summary>{renderUpdates()}</details>
+      : renderUpdates())}
     <ToolTrace run={{...run, status}} expanded={latest && status === "failed"} version={version + status}/>
     {status!=="running" && status!=="awaiting_approval" && !["discuss","supervisor"].includes(run.trigger_type)
       && <Snapshot key={run.id} id={run.id} busy={busy}/>}
@@ -511,7 +521,13 @@ function Plan({progress, task}) {
   return <details className="plan">
     <summary><ListChecks size={17}/>任务计划 {plan.length > 0 && <span>{finished}/{plan.length}</span>}</summary>
     {plan.map((step, i) => <div className={"plan-step " + step.status} key={i}>
-      {step.status === "completed" ? <Check size={15}/> : <Circle size={13}/>} {step.step}</div>)}
+      {step.status === "completed" ? <Check size={15}/> : <Circle size={13}/>}
+      <div className="plan-step-body">
+        <span>{step.step}</span>
+        {step.status === "completed" && step.stage_verified && <small className="stage-badge">阶段已核对</small>}
+        {step.evidence && <div className="muted plan-evidence">{step.evidence}</div>}
+      </div>
+    </div>)}
     {criteria.length > 0 && <details className="criteria"><summary>验收要求</summary>
       <ul>{criteria.map((item, i) => {
         const check = progress?.verification?.find(row => row.criterion === item);
@@ -607,7 +623,7 @@ function Monitor({info, taskId, act, waiting}) {
   };
   const last = info.events[0];
   const stage = {recovering:"正在调整方法，核对已完成部分",loop_detected:"正在检查重复操作",
-    consumption_warning:"正在调整检索范围",self_test:"正在核对测试结果",tool_format:"正在修正工具参数"}[last?.kind];
+    consumption_warning:"正在调整检索范围",self_test:"正在核对测试结果",stage_review:"已完成阶段核对",tool_format:"正在修正工具参数"}[last?.kind];
   return <details className="monitor">
     <summary>{info.jobs.some(j => j.deadline_near && j.status === "running") ? "作业即将超时，展开可延时"
       : info.jobs.some(j => !j.finished) ? "查看运行中的作业" : info.running ? stage || (info.tools?.[0]?.status==="error" ? "正在处理工具错误" :

@@ -25,6 +25,13 @@ def _model_settings(conn):
     conn.execute("PRAGMA user_version=8")
 
 
+def _progress_updates(conn):
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
+    if "progress_updates" not in columns:
+        conn.execute("ALTER TABLE runs ADD COLUMN progress_updates TEXT NOT NULL DEFAULT '[]'")
+    conn.execute("PRAGMA user_version=9")
+
+
 def init_db() -> None:
     conn = sqlite3.connect(DB_PATH, timeout=10)
     try:
@@ -45,6 +52,10 @@ def init_db() -> None:
             if version < 8:
                 conn.execute("BEGIN IMMEDIATE")
                 _model_settings(conn)
+                conn.commit()
+            if version < 9:
+                conn.execute("BEGIN IMMEDIATE")
+                _progress_updates(conn)
                 conn.commit()
             return
         conn.execute("BEGIN IMMEDIATE")
@@ -146,6 +157,7 @@ def init_db() -> None:
         from .threads import migrate as migrate_threads
         migrate_threads(conn)
         _model_settings(conn)
+        _progress_updates(conn)
         conn.commit()
     finally:
         conn.close()
@@ -171,6 +183,7 @@ from .runs import (
     resume_run,
     get_run,
     list_runs,
+    append_run_update,
 )
 
 

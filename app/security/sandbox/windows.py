@@ -215,6 +215,7 @@ def _limited_environment(scratch: Path, root: Path, runtime=None) -> dict[str, s
         "TMPDIR": str(scratch),
         "APPDATA": str(scratch),
         "LOCALAPPDATA": str(scratch),
+        "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",

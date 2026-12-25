@@ -183,9 +183,16 @@ details[open] > summary::after { transform: rotate(45deg); }
 .working { color: var(--accent); display: flex; gap: 8px; align-items: center; font-size: 12px; padding: 10px 0; }
 .working svg { animation: spin 1.3s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.trace, .plan { padding: 10px 11px; border: 1px solid var(--line); border-radius: 8px; background: #1a242c; font-size: 12px; }
+.trace, .plan, .progress-history { padding: 10px 11px; border: 1px solid var(--line); border-radius: 8px; background: #1a242c; font-size: 12px; }
 .trace { color: #adbecb; margin-bottom: 10px; }
 .trace p { margin-top: 8px; }
+.progress-history { color: #adbecb; margin-bottom: 10px; }
+.progress-history summary span { font-variant-numeric: tabular-nums; color: var(--muted); }
+.progress-feed { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; }
+.progress-history .progress-feed { margin: 10px 0 2px; }
+.progress-note { border-left: 2px solid var(--accent); padding: 2px 0 2px 11px; color: #c7d5de; font-size: 13px; line-height: 1.6; }
+.progress-note p { margin: 0; }
+.progress-note p + p { margin-top: 6px; }
 .journal-row {display:flex; align-items:center; gap:8px; margin:8px 0}
 .journal-row button:first-child {flex:1; min-width:0; overflow-wrap:anywhere; text-align:left; color:var(--accent)}
 .journal pre {max-height:300px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere}
@@ -209,7 +216,11 @@ details[open] > summary::after { transform: rotate(45deg); }
 .task-tool-body { min-height: 0; overflow: auto; padding: 16px; }
 pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 330px; background: #11191f; margin: 6px 0; padding: 10px; border-radius: 6px; font: 12px/1.55 Consolas, monospace; }
 .plan { margin-bottom: 14px; }
-.plan-step { display: flex; gap: 9px; align-items: center; margin-top: 9px; color: #cddae1; }
+.plan-step { display: flex; gap: 9px; align-items: flex-start; margin-top: 9px; color: #cddae1; }
+.plan-step > svg { margin-top: 2px; flex-shrink: 0; }
+.plan-step-body { min-width: 0; flex: 1; }
+.stage-badge { margin-left: 7px; padding: 1px 6px; border-radius: 5px; border: 1px solid #38564d; background: #1e312e; color: #a7e4cf; font-size: 11px; white-space: nowrap; }
+.plan-evidence { margin-top: 3px; font-size: 11px; line-height: 1.45; }
 .plan-step.completed svg { color: var(--accent); }
 .plan-step.in_progress svg { color: var(--amber); }
 .criteria { margin-top: 10px; color: var(--muted); }

@@ -31,12 +31,15 @@ def _tail(buffers):
 
 
 class Job:
-    def __init__(self, runtime, argv):
+    def __init__(self, runtime, argv, cwd=""):
         self.task = runtime.context.task_id
         self.run = runtime.context.run_id
         self.call = runtime.tool_call_id
-        self.label = " ".join(argv)[:240]
-        self.command_key = hashlib.sha256(json.dumps(argv, ensure_ascii=False).encode()).hexdigest()
+        clean_cwd = (cwd or "").strip()
+        prefix = f"[{clean_cwd}] " if clean_cwd and clean_cwd != "." else ""
+        self.label = f"{prefix}{' '.join(argv)}"[:240]
+        key_payload = {"argv": argv, "cwd": clean_cwd} if clean_cwd and clean_cwd != "." else argv
+        self.command_key = hashlib.sha256(json.dumps(key_payload, ensure_ascii=False).encode()).hexdigest()
         self.id = None
         self.status = "starting"
         self.buffers = [b"", b""]
@@ -85,23 +88,23 @@ class Job:
                 VALUES(?,?,?,?,'queued',?,0,?,?,?,(SELECT agent_id FROM runs WHERE id=?),?)""",
                 (self.task,self.run,self.call,self.label,now,now,now,now,self.run,self.readonly)).lastrowid
 
-    def execute(self, function, root, argv, timeout, yield_time_ms=None):
+    def execute(self, function, root, argv, timeout, yield_time_ms=None, cwd=""):
         if yield_time_ms is not None and not 0 <= yield_time_ms <= 30000:
             raise ValueError("yield_time_ms 范围为 0 到 30000")
         self.register()
         if yield_time_ms is None:
-            return self._work(function, root, argv, timeout)
-        future = background_call(self.run, self._work, function, root, argv, timeout)
+            return self._work(function, root, argv, timeout, cwd)
+        future = background_call(self.run, self._work, function, root, argv, timeout, cwd)
         try:
             return future.result(yield_time_ms/1000)
         except TimeoutError:
             return job_info(self.task, self.id)
 
-    def _work(self, function, root, argv, timeout):
+    def _work(self, function, root, argv, timeout, cwd=""):
         token = current_job.set(self)
         try:
             self.check_stop()
-            result = function(root, argv, timeout)
+            result = function(root, argv, timeout, cwd) if cwd else function(root, argv, timeout)
             if self.status in ("timed_out", "cancelled"):
                 out, err = [b.decode("utf-8", "replace")[-12000:] for b in self.buffers]
                 result.update(stdout=out, stderr=err + ("\n用户已停止" if self.status == "cancelled"

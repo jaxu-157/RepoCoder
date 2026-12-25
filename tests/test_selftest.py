@@ -102,3 +102,90 @@ class SelfTestFlow(unittest.TestCase):
             kind(["python", "-c", "from calc import double; assert double(2)==4"]),
             "smoke",
         )
+
+    def test_python_inline_suite_recognition(self):
+        self.assertEqual(
+            kind(
+                [
+                    "python.exe",
+                    "-c",
+                    "import os, sys, pytest; os.chdir('click'); sys.exit(pytest.main(['-q']))",
+                ]
+            ),
+            "suite",
+        )
+        self.assertEqual(
+            kind(["python", "-c", "import unittest; unittest.main()"]),
+            "suite",
+        )
+        self.assertEqual(
+            kind(["python", "-c", "import pytest; pytest.main(['--collect-only'])"]),
+            "",
+        )
+        self.assertEqual(
+            kind(["python", "-c", "print('23 passed')"]),
+            "",
+        )
+
+    def test_passing_full_or_covering_suite_clears_earlier_failure(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "app.py").write_text("x = 1\n", encoding="utf8")
+            from app.agent.context.artifacts import source_revision
+
+            rev = source_revision(root)
+            # 1) Earlier pytest failed (e.g. missing PYTHONPATH), later full-suite python -c passes
+            state_full = {
+                "messages": [
+                    HumanMessage(content="修复 app"),
+                    call("create_file", "edit", relative_path="app.py", content="x = 1\n"),
+                    ToolMessage(
+                        content="ok",
+                        tool_call_id="edit",
+                        additional_kwargs={"source_changes": ["app.py"]},
+                    ),
+                    call("run_command", "fail1", argv=["pytest", "-q"]),
+                    ToolMessage(
+                        content='{"exit_code": 1, "stdout": "", "stderr": "ModuleNotFoundError"}',
+                        tool_call_id="fail1",
+                        additional_kwargs={"check_revision": rev},
+                    ),
+                    call(
+                        "run_command",
+                        "pass1",
+                        argv=["python", "-c", "import sys, pytest; sys.exit(pytest.main(['-q']))"],
+                    ),
+                    ToolMessage(
+                        content='{"exit_code": 0, "stdout": "12 passed in 0.2s", "stderr": ""}',
+                        tool_call_id="pass1",
+                        additional_kwargs={"check_revision": rev},
+                    ),
+                ]
+            }
+            self.assertEqual(evaluate(state_full, root).status, "passed")
+
+            # 2) Different targeted suite passing must NOT clear unrelated target failure
+            state_unrelated = {
+                "messages": [
+                    HumanMessage(content="修复 app"),
+                    call("create_file", "edit", relative_path="app.py", content="x = 1\n"),
+                    ToolMessage(
+                        content="ok",
+                        tool_call_id="edit",
+                        additional_kwargs={"source_changes": ["app.py"]},
+                    ),
+                    call("run_command", "fail_a", argv=["pytest", "tests/test_alpha.py"]),
+                    ToolMessage(
+                        content='{"exit_code": 1, "stdout": "1 failed", "stderr": ""}',
+                        tool_call_id="fail_a",
+                        additional_kwargs={"check_revision": rev},
+                    ),
+                    call("run_command", "pass_b", argv=["pytest", "tests/test_beta.py"]),
+                    ToolMessage(
+                        content='{"exit_code": 0, "stdout": "3 passed", "stderr": ""}',
+                        tool_call_id="pass_b",
+                        additional_kwargs={"check_revision": rev},
+                    ),
+                ]
+            }
+            self.assertEqual(evaluate(state_unrelated, root).status, "failed")

@@ -142,6 +142,21 @@ def _review_mcp_action(call: dict, policy: dict, objective: str,
         return "human"
 
 
+def _deny_reason(call: dict, context=None) -> str:
+    name, args = call["name"], call["args"]
+    if name in {"read_webpage", "download_public_file"}:
+        return "URL 未通过公网地址校验（禁止访问内网/回环地址或域名解析失败）"
+    if name.startswith("mcp_desktop_"):
+        return "桌面控制需要完全访问且非只读模式"
+    if name.startswith("mcp_"):
+        return "该 MCP 工具未在允许策略中"
+    if name == "install_dependency":
+        return "包名格式不合法"
+    if name == "run_command" and args.get("host_access", False):
+        return "挂载外部文件时禁止宿主权限，或缺少申请原因"
+    return "请求包含不允许的操作"
+
+
 def check_approvals(state: dict, runtime) -> dict:
     calls = last_calls(state)
     if len(calls) > 1 and any(
@@ -177,8 +192,14 @@ def check_approvals(state: dict, runtime) -> dict:
 
     if denied:
         return {"approval_decision": "deny", "approved_actions": {},
-                "approval_request": {"reason": "请求包含不允许的操作", "calls": calls,
-                                     "restricted_ids": []}}
+                "approval_request": {
+                    "reason": "请求包含不允许的操作",
+                    "calls": calls,
+                    "restricted_ids": [],
+                    "denied_reasons": {
+                        call["id"]: _deny_reason(call, runtime.context) for call in denied
+                    },
+                }}
     if human:
         return {"approval_decision": "human", "approved_actions": approved,
                 "approval_request": {
@@ -208,8 +229,25 @@ def ask_human(state: dict) -> dict:
 
 
 def reject_calls(state: dict) -> dict:
-    return {"approved_actions": {}, "messages": [
-        ToolMessage(content="操作未获批准；请在现有权限内继续，必要时向用户说明。",
-                    tool_call_id=call["id"], status="error")
-        for call in last_calls(state)
-    ]}
+    calls = last_calls(state)
+    request = state.get("approval_request") or {}
+    reason = str(request.get("reason") or "")
+    denied_reasons = request.get("denied_reasons") or {}
+    summary = "；".join(
+        f"{call['name']}（{denied_reasons[call['id']]}）"
+        for call in calls
+        if call["id"] in denied_reasons
+    )
+    messages = []
+    for call in calls:
+        cid = call["id"]
+        if cid in denied_reasons:
+            text = f"操作未获批准：{denied_reasons[cid]}。请在现有权限内继续，必要时向用户说明。"
+        elif summary:
+            text = f"操作未获批准（本批未执行）：同批中的 {summary} 未通过校验，请移除或改用其他方式后重试。"
+        elif reason == "宿主权限操作需要单独调用":
+            text = "操作未获批准（本批未执行）：宿主权限或需审批操作需要单独调用，请拆分后重试。"
+        else:
+            text = "操作未获批准；请在现有权限内继续，必要时向用户说明。"
+        messages.append(ToolMessage(content=text, tool_call_id=cid, status="error"))
+    return {"approved_actions": {}, "messages": messages}

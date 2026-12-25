@@ -12,7 +12,7 @@ from app.integrations.language import lookup
 @tool
 def read_artifact(artifact_id:int, runtime:ToolRuntime[WorkspaceContext], start_line:int=1,
                   count:int=50, keyword:str="", offset:int=0):
-    """按行或关键词读取本任务的长输出；offset 跳过行首字符，行号从 1 开始。"""
+    """按行或关键词读取本任务的长输出；start_line 从 1 开始，count 范围为 1 到 200，offset >= 0 跳过行首字符。"""
     return artifacts.read(runtime.context,artifact_id,start_line,count,keyword,offset)
 
 
@@ -37,10 +37,10 @@ def code_lsp(path:str, action:Literal["definition","references","diagnostics"],
 
 
 @tool
-def code_search(query:str,runtime:ToolRuntime[WorkspaceContext],limit:int=5,
-                mode:Literal["lexical","structure","hybrid"]="hybrid"):
-    """按自然语言检索本仓库代码与文档，返回路径、版本、行号和各召回通道排名。"""
-    return search(runtime.context.root,query,limit,mode)
+def code_search(query:str,runtime:ToolRuntime[WorkspaceContext],limit:int=8,
+                mode:Literal["lexical","structure","hybrid"]="hybrid",path:str=""):
+    """按自然语言检索本仓库代码与文档，可选 path 限定目录或文件前缀，返回路径、版本、行号、片段和各召回通道排名。"""
+    return search(runtime.context.root,query,limit,mode,path=path)
 
 
 KNOWLEDGE = [read_artifact,code_map,code_symbol,code_lsp,code_search]

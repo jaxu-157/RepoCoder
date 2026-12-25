@@ -31,11 +31,45 @@ def _result(status, reason):
     return {"status": status, "reason": reason}
 
 
+BASELINE_TEST_CRITERION = re.compile(
+    r"基线|原有|改动前|修改前|初始(?:测试|全量)|\bbaseline\b|\bbefore\s+(?:changes?|edits?)",
+    re.I,
+)
+DOC_ONLY_EXTS = frozenset({".md", ".rst", ".txt"})
+DOC_ONLY_PREFIXES = ("readme", "changes", "changelog", "license", "notice")
+
+
+def _is_doc_only_write(record):
+    if record["tool_name"] not in WRITES:
+        return False
+    paths = observe(record).paths
+    if not paths:
+        return False
+    for raw in paths:
+        name = raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        suffix = ("." + name.rsplit(".", 1)[1]) if "." in name else ""
+        if suffix not in DOC_ONLY_EXTS and not name.startswith(DOC_ONLY_PREFIXES):
+            return False
+    return True
+
+
 def _test_result(criterion, evidence, records):
     targets = {t for t in TEST_NAME.findall(criterion) if t + ".py" not in criterion}
     files = re.findall(r"\btest_[\w.-]+\.py\b", criterion)
-    last_write = max((i for i, r in enumerate(records) if r["tool_name"] in WRITES
-                      or r["tool_name"] == "wait_agent"), default=-1)
+    is_baseline = bool(BASELINE_TEST_CRITERION.search(criterion))
+    last_write = max(
+        (
+            i
+            for i, r in enumerate(records)
+            if (
+                r["tool_name"] in WRITES
+                and r["tool_name"] != "install_dependency"
+                and not _is_doc_only_write(r)
+            )
+            or r["tool_name"] == "wait_agent"
+        ),
+        default=-1,
+    )
     for index, record, obs in reversed(evidence):
         if obs.kind != "command":
             continue
@@ -44,7 +78,7 @@ def _test_result(criterion, evidence, records):
             start = next((j for j in range(index, -1, -1)
                           if records[j]["tool_name"] in COMMANDS
                           and obs.job_id is not None and observe(records[j]).job_id == obs.job_id), -1)
-        if start < 0 or start <= last_write:
+        if start < 0 or (not is_baseline and start <= last_write):
             continue
         args = records[start]["arguments"]
         argv = args.get("argv")
@@ -123,16 +157,29 @@ def _page_result(criterion, evidence, records, stages=None):
     return None
 
 
+def _path_matches(target, paths):
+    suffix = "/" + target
+    return any(p == target or p.endswith(suffix) for p in paths)
+
+
 def _file_result(criterion, evidence, records):
     for path in PATH.findall(criterion.replace("\\", "/")):
         path = path.removeprefix("./")
         if path.startswith("test_") and TEST_REQUIREMENT.search(criterion):
             continue
         latest = max((i for i, r in enumerate(records) if r["tool_name"] in WRITES
-                      and path in observe(r).paths), default=-1)
+                      and _path_matches(path, observe(r).paths)), default=-1)
         if "/" not in path and path.lower() in BRAND_NAMES and latest < 0:
             continue
-        reads = [o for i, _, o in evidence if i >= latest and o.kind == "file" and path in o.paths]
+        reads = [
+            o for i, r, o in evidence
+            if (i >= latest and o.kind == "file" and _path_matches(path, o.paths))
+            or (
+                r["tool_name"] in {"workspace_diff", "git_diff"}
+                and i >= latest
+                and (path in str(r["result"]) or path.rsplit("/", 1)[-1] in str(r["result"]))
+            )
+        ]
         if not reads:
             return _result("unverified", f"需要读取 {path} 的当前内容，不能仅凭写入响应验收。")
         expected = re.search(r'(?:包含|含有|contains?)\s*["“\x60]([^"”\x60]+)["”\x60]', criterion, re.I)

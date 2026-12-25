@@ -8,7 +8,7 @@ from app.persistence.local import digest, files, key, store
 
 CODE = {".py",".pyi",".js",".jsx",".mjs",".cjs",".ts",".tsx",".go",".rs",".cpp",".c",".h",".java"}
 DOCS = {".md",".rst",".txt",".toml",".yaml",".yml",".sql"}
-PARSER = "syntax-v1"
+PARSER = "syntax-v2"
 
 
 def python_symbols(text):
@@ -78,9 +78,9 @@ def parse(rel, text):
         active = [s for s in active if s[0] >= start]
         active.extend(events[start])
         end,symbol,kind = active[-1] if active else (stop-1,"","text")
-        for line in range(start,stop,55):
-            last = min(stop-1,line+54)
-            body = "\n".join(lines[line-1:last])[:6000]
+        for line in range(start,stop,120):
+            last = min(stop-1,line+119)
+            body = "\n".join(lines[line-1:last])[:10000]
             if body.strip():
                 chunks.append(dict(start=line,end=last,symbol=symbol,kind=kind,text=body,
                                    declaration=bool(events.get(line)),symbol_end=end))
@@ -110,15 +110,18 @@ def index(root):
             size += stat.st_size
             stamp = f"{PARSER}:{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}:{stat.st_ino}"
             old = cache.get(rel)
-            raw = path.read_bytes()
-            if b"\0" in raw:
-                continue
-            revision = digest(raw)
-            if old and old["revision"] == revision and old["stamp"].startswith(PARSER+":"):
-                revision, pieces = old["revision"],json.loads(old["chunks"])
+            if stat.st_size >= 100_000 and old and old["stamp"] == stamp:
+                revision, pieces = old["revision"], json.loads(old["chunks"])
             else:
-                pieces = parse(rel, raw.decode("utf-8-sig"))
-                updates.append((repo,rel,stamp,revision,json.dumps(pieces,ensure_ascii=False)))
+                raw = path.read_bytes()
+                if b"\0" in raw:
+                    continue
+                revision = digest(raw)
+                if old and old["revision"] == revision and old["stamp"].startswith(PARSER+":"):
+                    revision, pieces = old["revision"], json.loads(old["chunks"])
+                else:
+                    pieces = parse(rel, raw.decode("utf-8-sig"))
+                    updates.append((repo, rel, stamp, revision, json.dumps(pieces, ensure_ascii=False)))
         except (OSError,UnicodeError):
             continue
         seen.add(rel)
@@ -155,7 +158,19 @@ def navigate(root, action, symbol="", path="", offset=0, limit=30):
                     found.append({**info,"line":i,"snippet":line[:240]})
         elif not symbol or chunk["symbol"] == symbol or chunk["symbol"].endswith("."+symbol):
             if action=="source":
-                found.append({**info, "text":chunk["text"],"version":chunk["version"]})
+                numbered = "\n".join(
+                    f"{ln} | {text_line}"
+                    for ln, text_line in enumerate(chunk["text"].splitlines(), chunk["start"])
+                )
+                if (found and found[-1]["path"] == chunk["path"]
+                        and found[-1]["symbol"] == chunk["symbol"]
+                        and chunk["start"] == found[-1]["end"] + 1
+                        and (chunk["end"] - found[-1]["start"] + 1) <= 400
+                        and len(found[-1]["text"]) + len(numbered) + 1 <= 16000):
+                    found[-1]["end"] = chunk["end"]
+                    found[-1]["text"] += "\n" + numbered
+                else:
+                    found.append({**info, "text": numbered, "version": chunk["version"]})
             elif chunk["declaration"] or (not chunk["symbol"] and chunk["start"]==1 and action=="map"):
                 found.append({**info,"end":chunk["symbol_end"]})
     count = max(1,min(limit,60))

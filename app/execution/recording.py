@@ -7,7 +7,7 @@ from app.execution.jobs import JobStopped
 
 from langchain.messages import AIMessage
 
-from app.persistence.db import pause_run, save_approval, save_tool_calls, update_task_usage
+from app.persistence.db import append_run_update, pause_run, save_approval, save_tool_calls, update_task_usage
 from app.persistence.trace import extract_tool_calls
 from app.security.approval import classify_call
 
@@ -52,10 +52,29 @@ def _stream_and_record(graph, graph_input, context, config, run_id: int,
         current_run.reset(token)
 
 
+def _progress_text(message) -> str:
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        text = content.strip()
+    elif isinstance(content, list):
+        parts = [
+            part.get("text", "").strip()
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text" and part.get("text")
+        ]
+        text = "\n".join(p for p in parts if p).strip()
+    else:
+        return ""
+    if not text or text.startswith(("[[", "本批未执行")):
+        return ""
+    return text
+
+
 def _record(graph, graph_input, context, config, run_id, saved_ids):
     final_state = None
     acknowledged = set()
     warned_limits = set()
+    seen_updates = set()
     for state in graph.stream(graph_input, context=context, config=config,
                               stream_mode="values"):
         if "messages" not in state:
@@ -64,6 +83,12 @@ def _record(graph, graph_input, context, config, run_id, saved_ids):
         request = state.get("approval_request") or {}
         calls = request.get("calls", [])
         last = state["messages"][-1]
+        if isinstance(last, AIMessage) and last.tool_calls:
+            note = _progress_text(last)
+            marker = (getattr(last, "id", None) or len(state["messages"]), note)
+            if note and marker not in seen_updates:
+                append_run_update(run_id, note)
+                seen_updates.add(marker)
         if calls and isinstance(last, AIMessage) and last.tool_calls and (
             {call["id"] for call in calls} == {call["id"] for call in last.tool_calls}
         ):

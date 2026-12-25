@@ -38,7 +38,7 @@ def run_history(task_id: int | None = None, *, limit: int = 100, role: str | Non
     with closing(sqlite3.connect(db.DB_PATH)) as connection:
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
-            """SELECT id, turn_id, next_task_id, (SELECT thread_id FROM turns WHERE id=runs.turn_id) AS thread_id, task_id, repo_path, question, answer, draft_answer, status, model_calls, error, permission_mode,
+            """SELECT id, turn_id, next_task_id, (SELECT thread_id FROM turns WHERE id=runs.turn_id) AS thread_id, task_id, repo_path, question, answer, draft_answer, progress_updates, status, model_calls, error, permission_mode,
                       agent_id, trigger_type, (SELECT role FROM agents WHERE id=runs.agent_id) AS role,
                       created_at, finished_at, approval_request, external_files
                FROM runs WHERE task_id IS ? AND (? IS NULL OR task_id IS NULL OR
@@ -51,5 +51,6 @@ def run_history(task_id: int | None = None, *, limit: int = 100, role: str | Non
             item = dict(row)
             item["approval_request"] = json.loads(item["approval_request"] or "null")
             item["external_files"] = json.loads(item["external_files"])
+            item["progress_updates"] = json.loads(item.get("progress_updates") or "[]")
             result.append(item)
         return result[::-1]

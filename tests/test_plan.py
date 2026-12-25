@@ -158,6 +158,113 @@ class PlanTests(unittest.TestCase):
                 ["保持已有接口", "测试通过"],
             )
 
+    def test_stage_verification_requires_real_work_and_test_evidence(self):
+        workflow = StateGraph(AgentState, context_schema=WorkspaceContext)
+        workflow.add_node("tools", ToolNode([update_plan_tool], handle_tool_errors=True))
+        workflow.add_edge(START, "tools")
+        workflow.add_edge("tools", END)
+        graph = workflow.compile()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "repocoder.db"
+            with patch.object(db, "DB_PATH", path):
+                task_id = db.create_task(directory, "实现并测试功能", 10)
+                ctx = WorkspaceContext(root=Path(directory), task_id=task_id)
+
+                # 1) Reject completing a step with no real tool execution in this stage
+                blocked = graph.invoke(
+                    {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[{
+                                    "name": "update_plan",
+                                    "args": {
+                                        "plan": [{"step": "实现核心逻辑", "status": "completed"}],
+                                        "criteria": ["测试通过"],
+                                    },
+                                    "id": "p1",
+                                    "type": "tool_call",
+                                }],
+                            )
+                        ],
+                        "model_calls": 1,
+                        "task_mode": True,
+                        "user_criteria": [],
+                        "derived_criteria": [],
+                        "acceptance_criteria": ["测试通过"],
+                        "plan": [{"step": "实现核心逻辑", "status": "in_progress"}],
+                    },
+                    context=ctx,
+                )
+                self.assertIn("阶段验收未通过", str(blocked["messages"][-1].content))
+
+                # 2) Reject completing a test step when no passing test command ran
+                blocked_test = graph.invoke(
+                    {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[{"name": "read_file", "args": {"relative_path": "a.py"}, "id": "r1", "type": "tool_call"}],
+                            ),
+                            ToolMessage(content="ok", tool_call_id="r1"),
+                            AIMessage(
+                                content="",
+                                tool_calls=[{
+                                    "name": "update_plan",
+                                    "args": {
+                                        "plan": [{"step": "运行 pytest 回归测试", "status": "completed"}],
+                                    },
+                                    "id": "p2",
+                                    "type": "tool_call",
+                                }],
+                            ),
+                        ],
+                        "model_calls": 2,
+                        "task_mode": True,
+                        "user_criteria": [],
+                        "derived_criteria": [],
+                        "acceptance_criteria": ["测试通过"],
+                        "plan": [{"step": "运行 pytest 回归测试", "status": "in_progress"}],
+                    },
+                    context=ctx,
+                )
+                self.assertIn("尚未观察到通过的测试结果", str(blocked_test["messages"][-1].content))
+
+                # 3) Pass stage check once real passing test exists, and mark stage_verified
+                passed = graph.invoke(
+                    {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[{"name": "run_command", "args": {"argv": ["pytest", "-q"]}, "id": "c1", "type": "tool_call"}],
+                            ),
+                            ToolMessage(content='{"exit_code": 0, "stdout": "5 passed", "stderr": ""}', tool_call_id="c1"),
+                            AIMessage(
+                                content="",
+                                tool_calls=[{
+                                    "name": "update_plan",
+                                    "args": {
+                                        "plan": [{"step": "运行 pytest 回归测试", "status": "completed", "evidence": "5 passed"}],
+                                    },
+                                    "id": "p3",
+                                    "type": "tool_call",
+                                }],
+                            ),
+                        ],
+                        "model_calls": 3,
+                        "task_mode": True,
+                        "user_criteria": [],
+                        "derived_criteria": ["测试通过"],
+                        "acceptance_criteria": ["测试通过"],
+                        "plan": [{"step": "运行 pytest 回归测试", "status": "in_progress"}],
+                    },
+                    context=ctx,
+                )
+                self.assertTrue(passed["plan"][0].get("stage_verified"))
+                self.assertEqual(passed["plan"][0].get("evidence"), "5 passed")
+                self.assertIn("不代表用户最终验收项已通过", str(passed["messages"][-1].content))
+
 
 if __name__ == "__main__":
     unittest.main()

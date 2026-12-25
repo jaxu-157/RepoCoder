@@ -14,6 +14,7 @@ class AgentState(MessagesState):
     derived_criteria: NotRequired[list[str]]
     acceptance_criteria: NotRequired[list[str]]
     plan: NotRequired[list[dict]]
+    stage_ledger: NotRequired[list[dict]]
     progress_summary: NotRequired[str]
     next_action: NotRequired[str]
     turn_end: NotRequired[str]

@@ -33,11 +33,11 @@
 
 | 重点 | 能力 | 技术难点与实现入口 |
 | --- | --- | --- |
-| 核心 | 自测、修复、复测与验收 | 检查测试时序、后台作业和文件版本，避免已过期的证据通过验收。[自测](../app/agent/workflow/selftest.py) · [验收](../app/agent/workflow/verification.py) |
+| 核心 | 自测、阶段台账与增量验收 | 检查测试时序、后台作业与文件哈希；阶段验收沉淀证据台账，最终验收按影响面增量复用，避免长任务证据断裂或文档改动误作废测试。[自测](../app/agent/workflow/selftest.py) · [台账](../app/agent/workflow/ledger.py) · [验收](../app/agent/workflow/verification.py) |
 | 核心 | 长任务执行与恢复 | LangGraph 状态机、SQLite 检查点、任务预算和追加指令。中断后的写入可能已经生效，恢复时要求读回状态。[恢复逻辑](../app/agent/workflow/recovery.py) |
-| 核心 | 循环诊断与工具协议 | 区分重复失败、正常轮询、真正的进展和不完整工具调用，保留调用与结果的对应关系。[循环诊断](../app/agent/workflow/progress.py) · [协议](../app/agent/context/protocol.py) |
-| 核心 | 上下文管理 | 目标、近期工具结果、压缩摘要和可选检索片段竞争有限上下文。长输出按需取回，并检查证据是否过期。[分层](../app/agent/context/layers.py) · [窗口](../app/agent/context/window.py) |
-| 核心 | 工具执行边界与撤销 | AppContainer、宿主权限、调用参数审批、并发资源锁、文件快照和版本冲突。文件撤销不能撤回网络和桌面动作。[快照](../app/execution/snapshots.py) · [权限](approvals.md) |
+| 核心 | 循环诊断与工具协议 | 区分重复失败、正常轮询、真正的进展和不完整工具调用，保留调用与结果的对应关系；重复低产出提醒按 8 轮节流。[循环诊断](../app/agent/workflow/progress.py) · [协议](../app/agent/context/protocol.py) |
+| 核心 | 上下文管理与代码工具链 | 按窗口比例动态压缩、重复读取折叠、局部失效保留；`read_file` 紧凑行号与小文件整读、`rg` 加速 `search_text`、`replace_text` 行范围限定与 diff 回显。[分层](../app/agent/context/layers.py) · [窗口](../app/agent/context/window.py) |
+| 核心 | 工具执行边界、环境与撤销 | AppContainer、宿主权限、统一 `.venv`/无冲突 Python 环境激活、默认 UTF-8 编码、子目录 `cwd` 与唯一子仓库 Git 自动探测、文件快照撤销。[快照](../app/execution/snapshots.py) · [命令](../app/tools/builtin/shell.py) · [权限](approvals.md) |
 | 技术专项 | 仓库理解与混合检索 | Python AST、JS/JSX Tree-sitter、可选 Python LSP、增量索引、词法和符号匹配、本地 LSA 或可选向量接口，按排名融合。[检索](../app/agent/context/retrieval.py) |
 | 技术专项 | 并行协作 | 主 Agent、只读监管、临时子 Agent、命令作业和停止信号。关键问题是共享预算、资源冲突、整合后的有效证据。[协作](../app/agent/assistants.py) |
 | 技术专项 | Computer Use | UIA、OCR、编号图、差分观察、异步控制器、受限策略子进程、用户接管、真实动作复核。实际帧率和跨软件成功率未知。[桌面模块](computer_use.md) |
@@ -54,7 +54,7 @@
 
 执行 Agent 和临时子 Agent 分别检查最近 96 条消息内最多 12 批工具结果。同一条模型回复中的并行调用合计一批。检测复用本地记录，无需额外请求模型。
 
-- 从第 8 批起，当前窗口中至多两批带来新结果且最后两批均无新结果时，提示模型收敛范围或更换策略。
+- 从第 8 批起，当前窗口中至多两批带来新结果且最后两批均无新结果时，提示模型收敛范围或更换策略（相同提醒每 8 轮最多记录一次事件，避免刷屏）。
 - 满 12 批仍符合条件时，主任务在下次请求模型前进入等待状态。若仍有运行中的后台命令或子 Agent，主任务只提醒。子 Agent 自身触发时停止该子任务，父任务可以查看原因并重新分派。
 - 新指令、源码改动、成功写入、成功执行命令、更新计划、正常轮询等会打断统计。连续探索拿到不同内容时只提示汇总。代码检索按路径、起始位置和片段内容去重，忽略排名与耗时。
 - 这是基于工具返回值的启发式判断。有效的排除法搜索也可能连续落空，不同的无关结果也可能被计为新内容。运行事件中可查看提醒或暂停原因。此机制不提供费用上限。

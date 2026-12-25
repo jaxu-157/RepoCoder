@@ -153,6 +153,25 @@ def _requirements(root):
                     required[canonicalize_name(req.name)] = req.specifier
             except (InvalidRequirement, ValueError):
                 continue
+    pyproject = root/"pyproject.toml"
+    if pyproject.is_file() and pyproject.resolve().is_relative_to(root) and pyproject.stat().st_size < 200000:
+        try:
+            import tomllib
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8-sig", errors="replace"))
+            project = data.get("project") if isinstance(data, dict) else None
+            if isinstance(project, dict):
+                deps = list(project.get("dependencies") or [])
+                for raw in deps:
+                    if not isinstance(raw, str):
+                        continue
+                    try:
+                        req = Requirement(raw.strip())
+                        if not req.marker or req.marker.evaluate():
+                            required.setdefault(canonicalize_name(req.name), req.specifier)
+                    except (InvalidRequirement, ValueError):
+                        continue
+        except (OSError, ValueError):
+            pass
     # Cover standalone scripts with no dependency manifest, without importing them.
     for file in list(root.glob("*.py"))[:30]:
         if not file.resolve().is_relative_to(root) or file.stat().st_size > 150000:

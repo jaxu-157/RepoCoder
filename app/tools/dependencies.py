@@ -30,7 +30,10 @@ def select_python_environment(environment_id: str, runtime: ToolRuntime[Workspac
 def install_dependency_tool(package: str, runtime: ToolRuntime[WorkspaceContext],
                             variant: Literal["auto","cpu","cu121","cu124","cu126","cu128","cu130"]="auto") -> dict:
     """按包名或包名==版本复用依赖，缺少时在仓库外创建专属环境安装 wheel。仅 torch 可选 variant。"""
-    require_approval(runtime, "install_dependency")
+    full_access = (getattr(runtime.context, "permission_mode", "ask") == "full"
+                   and not getattr(runtime.context, "readonly", False))
+    if not full_access:
+        require_approval(runtime, "install_dependency")
     if variant == "auto":
         return install_dependency(runtime.context.root, package)
     return install_dependency(runtime.context.root, package, variant)

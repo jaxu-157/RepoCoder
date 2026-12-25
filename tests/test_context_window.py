@@ -188,7 +188,7 @@ class ContextWindowTests(unittest.TestCase):
 
         sent = json.loads(fake.request[1].content)["tool_calls"]
         self.assertEqual(len(sent), review.MAX_RECENT_EVIDENCE)
-        self.assertEqual(sent[0]["tool_call_id"], "call-20")
+        self.assertEqual(sent[0]["tool_call_id"], f"call-{len(records) - review.MAX_RECENT_EVIDENCE}")
         self.assertLess(len(sent[0]["result"]), 5000)
 
 

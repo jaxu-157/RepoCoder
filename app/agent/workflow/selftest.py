@@ -82,6 +82,28 @@ def kind(argv):
         if "-c" in args:
             try:
                 code = ast.parse(args[args.index("-c") + 1])
+                for node in ast.walk(code):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "main"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in {"pytest", "unittest"}
+                    ):
+                        dry_flags = {
+                            "--collect-only",
+                            "--co",
+                            "--listTests",
+                            "--list",
+                            "--help",
+                            "--version",
+                            "--dry-run",
+                        }
+                        if not any(
+                            isinstance(arg, ast.Constant) and arg.value in dry_flags
+                            for arg in ast.walk(node)
+                        ):
+                            return "suite"
                 if not any(x.startswith("-O") for x in args) and any(
                     isinstance(n, ast.Assert) and not isinstance(n.test, ast.Constant)
                     for n in code.body
@@ -209,6 +231,15 @@ def wrote_since_request(messages):
     return False
 
 
+def _named_tests(argv):
+    return set(
+        re.findall(
+            r"(?:^|[/\\.\s])(test_\w+)(?=\.py\b|[.\s:]|$)",
+            " ".join(argv),
+        )
+    )
+
+
 def evaluate(state, root):
     messages = state["messages"][state.get("evidence_start", 0) :]
     skip = False
@@ -293,6 +324,15 @@ def evaluate(state, root):
                     )
             elif stamp and stamp == initial and stamp not in {"unstable", "limited"}:
                 failures.pop(key, None)
+                if test == "suite":
+                    passed_named = _named_tests(argv)
+                    if not passed_named:
+                        failures.clear()
+                    else:
+                        for failed_key in list(failures):
+                            failed_named = _named_tests(failed_key)
+                            if failed_named and failed_named <= passed_named:
+                                failures.pop(failed_key, None)
                 passed = (
                     Check(
                         "passed",
@@ -332,12 +372,7 @@ def evaluate(state, root):
                         or not nonempty(obs.text)
                     ):
                         continue
-                    named = set(
-                        re.findall(
-                            r"(?:^|[/\\.\s])(test_\w+)(?=\.py\b|[.\s:]|$)",
-                            " ".join(argv),
-                        )
-                    )
+                    named = _named_tests(argv)
                     if not named:
                         selected.clear()
                         break

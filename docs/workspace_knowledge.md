@@ -20,19 +20,19 @@
 
 ## M3 · 上下文
 
-模型请求优先保留目标、修正、计划、必要工具配对及近期记录，再按剩余预算加入撤销信息、记忆和检索结果。任务进度 API 的 `context_usage` 给出估算值。原始记录与呈现给模型的截取视图分离。摘要保留错误、失败方案、工具编号、文件版本和产物引用。
+模型请求优先保留目标、修正、计划、必要工具配对及近期记录，再按剩余预算加入撤销信息、记忆和检索结果。Token 估算区分 ASCII 代码与中文字符，按当前模型窗口动态计算压缩触发线（75%）、保留近尾（20%）与输入上限（85%）。原始记录与呈现给模型的截取视图分离；摘要保留错误、失败方案、工具编号、文件版本和产物引用。
 
-长输出可通过 `read_artifact(artifact_id, start_line, count, keyword, offset)` 按行、关键词或行内字符偏移查看。产物限同一任务，快速问答限同次运行。单项最多约 2 MB，超限保留首尾并标注；保留最近 250 项，7 天后不可检索，下次保存时清理。上游工具已经截断的内容无法补回。原始历史和工具轨迹另有存储。
-
-旧文件读取、编辑和带版本的代码检索结果在模型视图和验收时检查版本。常见测试输出还会检查源码清单、大小及修改时间等信息。该检查不能代替隔离环境的独立判分。
+- **防碎步读取与去重折叠**：`read_file` 采用紧凑行号格式，默认返回 300 行（上限 500 行、24,000 字符），对 `<= 250` 行的小文件自动整读返回；`model_view` 对同一文件未变化时的重复读取自动折叠为单行引用。
+- **局部失效保留与版本缓存**：近期 16 条消息内的 `read_file`、`code_search`、`code_symbol`、`code_map` 在关联文件发生修改后，不再整条清空，而是保留头尾共 12,000 字符并附带旧版本失效提示；单次模型请求内复用文件版本缓存避免重复读盘算哈希。
+- **长输出产物池**：长输出（普通工具 > 4,000 字符，`read_file` > 24,000 字符）自动落盘，可通过 `read_artifact(artifact_id, start_line, count, keyword, offset)` 按行、关键词或字符偏移查看。单项最多约 2 MB，保留最近 1,000 项，7 天后不可检索。
 
 ## M4 · 代码导航和 RAG
 
-- `code_map` 按路径前缀查看仓库结构。Python 由 AST 解析，JS/JSX 由 Tree-sitter 解析。其他支持的文本文件按段落和行号检索。
-- `code_symbol` 支持 definition、references、callers、source，使用完整限定名区分同名方法。引用与调用方为静态候选，不能据此断定动态调用目标。
+- `code_map` 按路径前缀查看仓库结构。Python 由 AST 解析，JS/JSX 由 Tree-sitter 解析（索引格式 `syntax-v2`，按 120 行切块）。其他支持的文本文件按段落和行号检索。
+- `code_symbol` 支持 definition、references、callers、source，使用完整限定名区分同名方法；`action="source"` 自动合并同一符号的相邻分块（上限 400 行 / 16,000 字符）并输出紧凑行号，便于直接定位编辑。
 - `code_lsp` 使用当前 Windows 虚拟环境安装的 basedpyright 查询 Python 定义、引用和诊断，输入行号与 UTF-16 列号从 1 开始。按次启动，在宿主机运行。没有该依赖时使用静态索引。
-- `code_search` 提供 lexical、structure、hybrid 三种模式，分别使用关键词、增加符号排名、再增加向量排名。按排名融合、去重并补充相邻同作用域的代码。结果带路径、版本、起止行、各通道排名和耗时。自动检索只在识别到代码类请求时使用，默认最多加入 3 个片段。设置 `REPOCODER_AUTO_RAG=off` 关闭请求前自动检索。
-- 每次检索检查当前文件，按内容哈希复用未变化文件的解析结果，处理删除、重命名及撤销。扫描上限为 3000 个文件、约 24 MB 或 16000 个片段，单文件 500 KB。返回 limited 时可用基础搜索和文件读取工具补充。
+- `code_search` 提供 lexical、structure、hybrid 三种模式，支持 `path` 路径前缀过滤，默认返回 8 条（上限 20），相邻同作用域片段自动合并（上限 3,200 字符）。`search_text` 支持 `path`、`glob`、`is_regex`、`case_insensitive`、`context_lines`（0..10）与 `files_only`，本机安装 `rg` 时优先用 ripgrep 预过滤并无缝回退 Python 扫描。设置 `REPOCODER_AUTO_RAG=off` 关闭请求前自动检索。
+- 每次检索检查当前文件，小文件按内容哈希、>= 100 KB 大文件按 `stamp`（`mtime_ns + ctime_ns + size + ino`）复用未变化文件的解析结果，处理删除、重命名及撤销。扫描上限为 3000 个文件、约 24 MB 或 16000 个片段，单文件 500 KB。返回 limited 时可用 `search_text` 和 `read_file` 补充。
 - 默认 `REPOCODER_VECTOR=local` 在本地拟合轻量 LSA 向量，代码库变化时重算向量空间。语料较小时语义推断有限。设为 `off` 仅用关键词和符号。
 - 可选 `REPOCODER_VECTOR=openai` 使用兼容 OpenAI 的向量接口。仅显式设置 `REPOCODER_EMBEDDING_ROOT` 为当前项目绝对路径、`REPOCODER_EMBEDDING_URL`、`REPOCODER_EMBEDDING_MODEL` 后才会向配置的接口提交检索词和仓库片段。密钥使用独立变量 `REPOCODER_EMBEDDING_KEY`。每次默认最多 256 个未缓存片段，可用 `REPOCODER_EMBEDDING_MAX_CHUNKS` 调整。超过预算或接口不可用时返回 fallback 并使用本地 LSA。常规模型请求仍会收到选中的上下文。
 

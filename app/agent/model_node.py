@@ -79,15 +79,25 @@ def call_model(state: AgentState, runtime: Runtime[WorkspaceContext]) -> dict:
         from app.persistence.coordination import active_jobs, event
         from app.agent.assistants import children
         tid = runtime.context.task_id
+        rid = runtime.context.run_id
         # Waiting ends the run and cancels background work. Never interrupt
         # a running job or delegate solely on the parent's exploration history.
         pause = diagnosis.pause and not active_jobs(tid) and not any(
-            child["status"] == "running" for child in children(tid, runtime.context.run_id))
-        event(tid, "consumption_paused" if pause else "consumption_warning", diagnosis.advice)
+            child["status"] == "running" for child in children(tid, rid))
         if pause:
+            event(tid, "consumption_paused", diagnosis.advice)
             reason = "检测到持续低产出，已暂停后续模型调用。" + diagnosis.advice + "可补充线索或点击「继续」。"
             return {"turn_end": "waiting", "messages": [AIMessage(content=reason)],
                     "approved_actions": {}, "approval_request": {}, "model_calls": used}
+        # Throttle repeated identical consumption_warning events (at most once per 8 calls).
+        cache = getattr(call_model, "_consumption_warn_cache", None)
+        if cache is None:
+            cache = {}
+            setattr(call_model, "_consumption_warn_cache", cache)
+        prev = cache.get(rid)
+        if prev is None or prev[0] != diagnosis.advice or (used - prev[1]) >= 8:
+            cache[rid] = (diagnosis.advice, used)
+            event(tid, "consumption_warning", diagnosis.advice)
 
     summary = state.get("context_summary", "")
     start = state.get("summarized_message_count", 0)
@@ -442,8 +452,12 @@ def call_model(state: AgentState, runtime: Runtime[WorkspaceContext]) -> dict:
             response=AIMessage(content="本批未执行。当前代码仍缺自测证据。"+check.note+" 先处理自测再推进计划或交付。")
         else:
             end="waiting"
-            response=AIMessage(content="代码改动尚未通过自测，不能确认完成。"+check.note+
-                               " 涉及文件："+", ".join(check.paths[:6]))
+            notice = (
+                "代码改动尚未通过自测，不能确认完成。" + check.note +
+                " 涉及文件：" + ", ".join(check.paths[:6])
+            )
+            original = response.content.strip() if isinstance(response.content, str) else ""
+            response = AIMessage(content=f"{notice}\n\n{original}" if original else notice)
     elif response.tool_calls:
         updates["self_test_retries"]=0
     if response.tool_calls:

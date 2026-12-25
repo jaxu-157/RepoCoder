@@ -24,7 +24,7 @@ def input_limit(model, purpose, fallback, *, run_id=None):
     identifier = run_id or current_run.get()
     if identifier is None or not isinstance(model, ModelBinding):
         return fallback
-    return for_run(identifier, purpose).window * 80 // 100
+    return for_run(identifier, purpose).window * 85 // 100
 
 
 def invoke(model, messages, purpose, *, run_id=None):

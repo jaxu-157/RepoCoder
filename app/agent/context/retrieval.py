@@ -114,9 +114,12 @@ def _embeddings(root, chunks, query):
     return np.stack([vectors[h] for h in ids]) @ q
 
 
-def search(root, query, limit=5, mode="hybrid"):
+def search(root, query, limit=8, mode="hybrid", path=""):
     started = perf_counter()
     chunks,limited = index(root)
+    clean_path = (path or "").replace("\\", "/").strip().lstrip("./")
+    if clean_path:
+        chunks = [c for c in chunks if c["path"] == clean_path or c["path"].startswith(clean_path.rstrip("/") + "/")]
     query_terms = terms(query[:3000],True)
     if not chunks or not query_terms:
         return {"results":[], "limited":limited, "channels":[]}
@@ -154,13 +157,13 @@ def search(root, query, limit=5, mode="hybrid"):
         seen.add(identity)
         snippet = c["text"]
         end = c["end"]
-        if (len(snippet)<750 and i+1<len(chunks) and chunks[i+1]["path"]==c["path"]
+        if (len(snippet)<1600 and i+1<len(chunks) and chunks[i+1]["path"]==c["path"]
                 and chunks[i+1]["symbol"]==c["symbol"]
                 and chunks[i+1]["start"]==end+1):
             snippet += "\n"+chunks[i+1]["text"]
             end = chunks[i+1]["end"]
-        results.append({**c,"text":snippet[:1600],"end":end,"ranks":ranks[i]})
-        if len(results)>=max(1,min(limit,12)):
+        results.append({**c,"text":snippet[:3200],"end":end,"ranks":ranks[i]})
+        if len(results)>=max(1,min(limit,20)):
             break
     return {"results":results,"limited":limited,"channels":list(channels),"fallback":fallback,
             "latency_ms":round((perf_counter()-started)*1000)}

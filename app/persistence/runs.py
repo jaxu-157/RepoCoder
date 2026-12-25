@@ -142,7 +142,7 @@ def get_run(run_id: int) -> dict:
     try:
         row = conn.execute(
             "SELECT id, turn_id, next_task_id, (SELECT thread_id FROM turns WHERE id=runs.turn_id) AS thread_id, task_id, agent_id, trigger_type, repo_path, question, external_files, permission_mode, approval_request, "
-            "start_model_calls, status, answer, draft_answer, error, model_calls, created_at, finished_at, model_profile "
+            "start_model_calls, status, answer, draft_answer, progress_updates, error, model_calls, created_at, finished_at, model_profile "
             "FROM runs WHERE id = ?", (run_id,),
         ).fetchone()
         if row is None:
@@ -151,7 +151,36 @@ def get_run(run_id: int) -> dict:
         result["external_files"] = json.loads(result["external_files"])
         result["approval_request"] = (json.loads(result["approval_request"])
                                       if result["approval_request"] else None)
+        result["progress_updates"] = json.loads(result.get("progress_updates") or "[]")
         return result
+    finally:
+        conn.close()
+
+
+def append_run_update(run_id: int, text: str) -> None:
+    cleaned = text.strip()
+    if not cleaned:
+        return
+    db.init_db()
+    conn = sqlite3.connect(db.DB_PATH, timeout=10)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT progress_updates FROM runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        if row is None:
+            return
+        updates = json.loads(row[0] or "[]")
+        if updates and updates[-1].get("text") == cleaned:
+            return
+        updates.append({"text": cleaned[:1000]})
+        if len(updates) > 50:
+            updates = updates[-50:]
+        conn.execute(
+            "UPDATE runs SET progress_updates = ? WHERE id = ?",
+            (json.dumps(updates, ensure_ascii=False), run_id),
+        )
+        conn.commit()
     finally:
         conn.close()
 

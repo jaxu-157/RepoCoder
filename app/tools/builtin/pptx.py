@@ -19,11 +19,15 @@ def read_pptx_slide(
     if target.suffix.lower() != ".pptx":
         raise ValueError("指定文件不是 PPTX")
     if start_char < 0 or not 1 <= max_chars <= 30000:
-        raise ValueError("读取范围不合法")
+        raise ValueError(
+            f"读取范围不合法：start_char 必须 >= 0，max_chars 必须在 1 到 30000 之间（当前 start_char={start_char}, max_chars={max_chars}）"
+        )
 
     presentation = Presentation(str(target))
     if not 1 <= slide_number <= len(presentation.slides):
-        raise ValueError("幻灯片编号超出范围")
+        raise ValueError(
+            f"幻灯片编号超出范围：必须在 1 到 {len(presentation.slides)} 之间（当前 slide_number={slide_number}）"
+        )
 
     slide = presentation.slides[slide_number - 1]
     parts = []

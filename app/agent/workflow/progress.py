@@ -24,7 +24,7 @@ def action(name, args):
     if name.startswith("mcp_desktop_"):
         args = {k: v for k, v in args.items() if k != "frame"}
     if name in COMMANDS:
-        args = {k: args.get(k) for k in ("argv", "readonly", "host_access", "timeout_seconds")}
+        args = {k: args.get(k) for k in ("argv", "cwd", "readonly", "host_access", "timeout_seconds")}
     if name.endswith("_browser_snapshot"):
         args = {}  # Depth and output path don't change the active page.
     return digest([name, args])

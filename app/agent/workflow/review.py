@@ -1,5 +1,7 @@
 import hashlib
 import json
+import subprocess
+from pathlib import Path
 from typing import Literal
 
 from langchain.messages import HumanMessage, SystemMessage, ToolMessage
@@ -16,7 +18,7 @@ from app.persistence.coordination import inbox, rows, execution_limit
 from app.agent.prompts import REVIEW_PROMPT
 from app.agent.state import AgentState
 from app.persistence.trace import extract_tool_calls
-from app.agent.workflow.evidence import observe
+from app.agent.workflow.evidence import WRITES, observe
 from app.agent.workflow.verification import verify
 from .stages import DesktopStages, rejected_before_input
 
@@ -41,10 +43,87 @@ review_model = create_model().with_structured_output(
     method="function_calling",
 )
 
-MAX_RECENT_EVIDENCE = 10
-MAX_CARRIED_EVIDENCE = 10
-MAX_EVIDENCE_RESULT_CHARS = 1000
+MAX_RECENT_EVIDENCE = 20
+MAX_CARRIED_EVIDENCE = 12
+MAX_EVIDENCE_RESULT_CHARS = 3000
+MAX_WORKSPACE_DIFF_CHARS = 24000
 MAX_LATEST_ANSWER_CHARS = 5000
+NOISE_TOOLS = {"extend_job", "list_jobs", "discover_tools", "update_plan", "list_agents"}
+
+
+def _workspace_diff_record(root: Path, records: list[dict]) -> dict | None:
+    """Build a compact, read-only git diff + untracked excerpt for coding reviews."""
+    if not any(r["tool_name"] in WRITES and r["status"] == "success" for r in records):
+        return None
+    if not root or not root.is_dir():
+        return None
+    repos = []
+    if (root / ".git").exists():
+        repos.append(root)
+    else:
+        try:
+            for child in sorted(root.iterdir()):
+                if child.is_dir() and not child.name.startswith(".") and (child / ".git").exists():
+                    repos.append(child)
+                    if len(repos) >= 2:
+                        break
+        except OSError:
+            return None
+    sections = []
+    for repo in repos:
+        try:
+            st = subprocess.run(
+                ["git", "status", "--short"],
+                cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
+            )
+            if st.returncode != 0 or not st.stdout.strip():
+                continue
+            stat = subprocess.run(
+                ["git", "diff", "--stat", "--no-ext-diff"],
+                cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
+            )
+            df = subprocess.run(
+                ["git", "diff", "--no-ext-diff"],
+                cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        label = "." if repo == root else repo.relative_to(root).as_posix()
+        block = [f"[repo: {label}]\ngit status:\n{st.stdout.strip()}"]
+        if stat.returncode == 0 and stat.stdout.strip():
+            block.append("git diff --stat:\n" + stat.stdout.strip())
+        if df.returncode == 0 and df.stdout.strip():
+            block.append("git diff:\n" + df.stdout.strip())
+        untracked = [line[3:].strip() for line in st.stdout.splitlines() if line.startswith("?? ")]
+        for rel in untracked[:6]:
+            fpath = (repo / rel).resolve()
+            if fpath.is_file() and fpath.is_relative_to(repo) and fpath.stat().st_size <= 200_000:
+                try:
+                    lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+                    head = "\n".join(lines[:120])
+                    if head.strip():
+                        extra = ""
+                        if len(lines) > 120 and (fpath.name.startswith("test_") or fpath.name.endswith("_test.py")):
+                            tests = [l.strip() for l in lines if l.lstrip().startswith(("def test_", "async def test_"))]
+                            if tests:
+                                extra = "\nall test functions:\n" + "\n".join(tests[:80])
+                        block.append(f"new file {rel} (first {min(len(lines), 120)} of {len(lines)} lines):\n{head}{extra}")
+                except OSError:
+                    pass
+        sections.append("\n\n".join(block))
+    if not sections:
+        return None
+    text = "\n\n".join(sections)
+    if len(text) > MAX_WORKSPACE_DIFF_CHARS:
+        half = MAX_WORKSPACE_DIFF_CHARS // 2
+        text = text[:half] + "\n[diff 中间省略]\n" + text[-half:]
+    return {
+        "tool_call_id": "workspace-diff",
+        "tool_name": "workspace_diff",
+        "arguments": {"repos": ["." if r == root else r.relative_to(root).as_posix() for r in repos]},
+        "result": text,
+        "status": "success",
+    }
 
 
 def include_desktop_delegates(records, parent):
@@ -121,8 +200,9 @@ def _review_record(record: dict) -> dict:
                 if aligned:
                     facts["aligned_rows"] = aligned[:16]
             content = json.dumps(facts,ensure_ascii=False,separators=(",",":"))
-    if len(content) > MAX_EVIDENCE_RESULT_CHARS:
-        half = MAX_EVIDENCE_RESULT_CHARS // 2
+    limit_chars = MAX_WORKSPACE_DIFF_CHARS if record["tool_name"] == "workspace_diff" else MAX_EVIDENCE_RESULT_CHARS
+    if len(content) > limit_chars:
+        half = limit_chars // 2
         content = content[:half] + "\n[中间省略]\n" + content[-half:]
     return {**record, "result": content, "observation": observe(record).summary}
 
@@ -204,9 +284,26 @@ def review_task(
     carried_ids.update(records[i]["tool_call_id"] for i in stages.keep())
     if self_test_id := state.get("self_test",{}).get("evidence"):
         carried_ids.add(self_test_id)
-    recent_ids = {
-        record["tool_call_id"] for record in records[-MAX_RECENT_EVIDENCE:]
-    }
+    from app.agent.workflow.ledger import evaluate_ledger
+    version_cache: dict[str, str | None] = {}
+    ledger_view = evaluate_ledger(state.get("stage_ledger", []), runtime.context.root, version_cache)
+    historical_ledger_ids: set[str] = set()
+    for entry in ledger_view:
+        if entry["status"] == "valid":
+            carried_ids.update(entry.get("tool_call_ids", []))
+            if entry.get("is_historical"):
+                historical_ledger_ids.update(entry.get("tool_call_ids", []))
+    diff_record = _workspace_diff_record(runtime.context.root, records)
+    if diff_record:
+        records = [*records, diff_record]
+        carried_ids.add(diff_record["tool_call_id"])
+    substantive = [
+        r for r in records
+        if r["tool_name"] not in NOISE_TOOLS
+        and not (r["tool_name"] == "wait_job" and observe(r).outcome == "pending")
+    ]
+    recent_pool = substantive[-MAX_RECENT_EVIDENCE:] or records[-MAX_RECENT_EVIDENCE:]
+    recent_ids = {record["tool_call_id"] for record in recent_pool}
     selected_records = [
         record for record in records
         if record["tool_call_id"] in carried_ids | recent_ids
@@ -215,11 +312,25 @@ def review_task(
                 if isinstance(msg,ToolMessage) and msg.tool_call_id in carried_ids | recent_ids]
     revision = source_revision(runtime.context.root) if any(
         msg.additional_kwargs.get("source_revision") for msg in relevant) else None
-    outdated = {msg.tool_call_id for msg in relevant if stale(msg,runtime.context.root,revision)}
+    current_criteria = state.get("acceptance_criteria", [])
+    from app.agent.workflow.verification import BASELINE_TEST_CRITERION
+    has_baseline = any(BASELINE_TEST_CRITERION.search(c) for c in current_criteria)
+    outdated = set()
+    for msg in relevant:
+        reasons = stale(msg, runtime.context.root, revision, version_cache)
+        if not reasons:
+            continue
+        if msg.tool_call_id in historical_ledger_ids:
+            continue
+        # Keep historical baseline test command output visible to review & verification
+        # when the only staleness reason is post-test source edits; verification.py
+        # enforces start > last_write for all non-baseline test criteria.
+        if has_baseline and reasons == ["测试后源码发生变化"] and not msg.additional_kwargs.get("versions"):
+            continue
+        outdated.add(msg.tool_call_id)
     for record in selected_records:
         if record["tool_call_id"] in outdated:
             record.update(status="stale",result="文件在观察后已改变，需重新核对。")
-    current_criteria = state.get("acceptance_criteria", [])
 
     aliases = {r["tool_call_id"]:f"E{i}" for i,r in enumerate(selected_records,1)
                if r["tool_call_id"].startswith(("call_","child-"))}
@@ -274,6 +385,17 @@ def review_task(
         if key in snippets and key not in outdated and snippets[key] not in str(item["result"]):
             item["excerpt"] = snippets[key]
         brief.append(item)
+    aliased_ledger = [
+        {
+            **entry,
+            "tool_call_ids": [aliases.get(cid, cid) for cid in entry.get("tool_call_ids", [])],
+            "commands": [
+                {**cmd, "tool_call_id": aliases.get(cmd["tool_call_id"], cmd["tool_call_id"])}
+                for cmd in entry.get("commands", [])
+            ],
+        }
+        for entry in ledger_view
+    ]
     material = {
         "self_test": state.get("self_test",{}),
         "objective": runtime.context.objective,
@@ -281,6 +403,7 @@ def review_task(
         "user_criteria": state.get("user_criteria", []),
         "acceptance_criteria": current_criteria,
         "plan": state.get("plan", []),
+        "verified_stages": aliased_ledger,
         "progress_summary": state.get("progress_summary", ""),
         "latest_answer": str(state["messages"][-1].content)[:MAX_LATEST_ANSWER_CHARS],
         "tool_calls": brief,
@@ -294,7 +417,7 @@ def review_task(
     # Compare actual evidence, ignoring random call IDs and regenerated draft prose.
     digest = hashlib.sha256(json.dumps([
         material["objective"],material.get("turn_request"),current_criteria,material["plan"],
-        material["self_test"],[{k:v for k,v in r.items() if k!="tool_call_id"} for r in brief]
+        material["self_test"],ledger_view,[{k:v for k,v in r.items() if k!="tool_call_id"} for r in brief]
     ],sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()
     if state.get("review_digest")==digest and state.get("verification") and any(
             v["status"]!="passed" for v in state["verification"]):
@@ -302,6 +425,8 @@ def review_task(
                 "next_action":"没有新的验收证据，已保留原答复。"}
     request_messages = [
         SystemMessage(content=REVIEW_PROMPT +
+            "verified_stages 是阶段验收沉淀的结构化证据台账（含通过的命令、新增测试函数清单与文件哈希校验结果）。"
+            "status=valid 的阶段证据在当前文件版本下依然有效，可直接复用并引用其 tool_call_ids；仅 status=needs_recheck 的阶段需核对后续是否已有复测证据。"
             "candidate_ids_only 是原始结果检索线索，须独立核对内容及时间，不能按命中直接判通过。"
             "遇到可纠正错误且存在授权内替代方法请 continue 并给出不同方法，仅确需外部条件才 blocked。"
             "核对网页与笔记时严格比较完全匹配条目的同一行数值，勿混用其他行或系列日期。"
@@ -409,11 +534,14 @@ def review_task(
                 state["failure_memory"][-1]["kind"] in ("arguments","location","test","desktop")
                 and not any(term in result.blocker for term in ("授权","审批","用户","登录","缺少资料"))):
             decision, redirected = "continue", True
-    if (citation_problem and decision=="continue" and plan_finished and state.get("task_mode")
+    unverified_only = bool(gaps) and all(g["status"] == "unverified" for g in gaps)
+    if ((citation_problem and decision=="continue") or (decision=="waiting" and unverified_only)) and (
+            plan_finished and state.get("task_mode")
             and not state.get("review_stalls") and not state.get("citation_retries") and used+3<limit):
+        missing = "；".join(g["criterion"][:80] for g in gaps[:3])
         return {"decision":"continue","model_calls":used+1,"verification":verification,
                 "citation_phase":"read","citation_retries":1,"review_digest":digest,"review_stalls":1,
-                "next_action":"验收引用缺失，仅补齐缺失项的独立只读核对，不重做已完成的操作。"}
+                "next_action":f"验收缺少可核对的只读证据（{missing or '请核对截断片段'}），仅补齐缺失项的只读检查，不重做已完成的操作。"}
     if citation_problem and decision=="continue" and plan_finished:
         decision = "waiting"
     if decision == "continue" and used + 1 >= limit:

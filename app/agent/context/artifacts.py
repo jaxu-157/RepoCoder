@@ -23,13 +23,15 @@ def save(ctx, call_id, text):
         cursor = conn.execute("INSERT INTO artifacts(repo,task,run,call,body) VALUES(?,?,?,?,?)",
                               (key(ctx.root),ctx.task_id,ctx.run_id,call_id,zlib.compress(raw)))
         conn.execute("""DELETE FROM artifacts WHERE created < unixepoch()-604800 OR
-                     id IN (SELECT id FROM artifacts ORDER BY id DESC LIMIT -1 OFFSET 250)""")
+                     id IN (SELECT id FROM artifacts ORDER BY id DESC LIMIT -1 OFFSET 1000)""")
         return cursor.lastrowid
 
 
 def read(ctx, artifact_id, start_line=1, count=50, keyword="", offset=0):
     if start_line < 1 or not 1 <= count <= 200 or offset < 0:
-        raise ValueError("行范围或偏移量无效")
+        raise ValueError(
+            f"行范围或偏移量无效：start_line 必须 >= 1，count 必须在 1 到 200 之间，offset 必须 >= 0（当前 start_line={start_line}, count={count}, offset={offset}）"
+        )
     with store() as conn:
         row = conn.execute("""SELECT body FROM artifacts WHERE id=? AND repo=? AND task IS ?
                     AND (task IS NOT NULL OR run=?) AND created>=unixepoch()-604800""",
@@ -141,7 +143,8 @@ def annotate(ctx, calls, output, before=None):
                     msg.additional_kwargs["versions"] = {r["path"]:r["version"] for r in rows if r.get("version")}
                 except (ValueError, AttributeError, KeyError, TypeError):
                     pass
-            if len(text) > 4000 and call["name"] != "read_artifact":
+            artifact_threshold = 24000 if call["name"] in ("read_file", "read_text") else 4000
+            if len(text) > artifact_threshold and call["name"] != "read_artifact":
                 ref = None
                 if call["name"] in ("run_command","wait_job","get_job_status","read_job_output","shell"):
                     try:
@@ -159,9 +162,22 @@ def annotate(ctx, calls, output, before=None):
     return output
 
 
-def stale(message, root, current=None):
+def stale(message, root, current=None, version_cache=None):
     revision = message.additional_kwargs.get("source_revision")
-    if revision and (revision in {"unstable","limited"} or revision != (current or source_revision(root))):
-        return ["测试后源码发生变化"]
-    return [rel for rel, value in message.additional_kwargs.get("versions",{}).items()
-            if value and version(root,rel) != value]
+    if revision and revision != "limited":
+        cur = current or source_revision(root)
+        if cur != "limited" and (revision == "unstable" or revision != cur):
+            return ["测试后源码发生变化"]
+    changed = []
+    for rel, value in message.additional_kwargs.get("versions", {}).items():
+        if not value:
+            continue
+        if version_cache is not None:
+            if rel not in version_cache:
+                version_cache[rel] = version(root, rel)
+            cur_ver = version_cache[rel]
+        else:
+            cur_ver = version(root, rel)
+        if cur_ver != value:
+            changed.append(rel)
+    return changed

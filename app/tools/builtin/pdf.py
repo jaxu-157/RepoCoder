@@ -19,11 +19,15 @@ def read_pdf_page(
     if target.suffix.lower() != ".pdf":
         raise ValueError("指定文件不是 PDF")
     if start_char < 0 or not 1 <= max_chars <= 30000:
-        raise ValueError("读取范围不合法")
+        raise ValueError(
+            f"读取范围不合法：start_char 必须 >= 0，max_chars 必须在 1 到 30000 之间（当前 start_char={start_char}, max_chars={max_chars}）"
+        )
 
     with pymupdf.open(target) as document:
         if not 1 <= page_number <= document.page_count:
-            raise ValueError("页码超出 PDF 范围")
+            raise ValueError(
+                f"页码超出 PDF 范围：必须在 1 到 {document.page_count} 之间（当前 page_number={page_number}）"
+            )
 
         text = document[page_number - 1].get_text()
         chunk = text[start_char:start_char + max_chars]
