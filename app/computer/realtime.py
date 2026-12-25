@@ -3,9 +3,21 @@
 from contextlib import ExitStack
 from typing import Literal
 
+from pydantic import BaseModel, Field
+
 from app.computer.decisions import Decisions
 from app.computer.held import HeldKeys
 from app.computer.tracking import Controller, Policy, difference
+
+
+class Rule(BaseModel):
+    x: int
+    y: int
+    rgb: tuple[int, int, int]
+    tolerance: int = Field(15, ge=0, le=255)
+    keys: list[str] = Field(default_factory=list, max_length=4)
+    hold_ms: int = Field(25, ge=1, le=300)
+    stop: bool = False
 
 
 def _ctrl():
@@ -175,7 +187,7 @@ class RealtimeMixin:
     def react(
         self,
         frame: str,
-        rules: list["Rule"] | None = None,
+        rules: list[Rule] | None = None,
         seconds: float = 3,
         fps: int = 15,
         policy: Policy | None = None,

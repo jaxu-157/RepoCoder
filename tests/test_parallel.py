@@ -59,11 +59,13 @@ class ParallelTests(unittest.TestCase):
         model.bind_tools.return_value = model
         model.invoke.side_effect = [call("search", keyword=f"missing{i}") for i in range(12)]
         with patch.object(assistants, "create_model", return_value=model):
-            with self.assertRaises(ValueError):
-                assistants.spawn(ctx, "test", "readonly", 101)
-            info = assistants.spawn(ctx, "test", "readonly", 100)
-            drain(rid)
-        self.assertEqual(info["budget"], 100)
+            try:
+                with self.assertRaises(ValueError):
+                    assistants.spawn(ctx, "test", "readonly", assistants.MAX_CHILD_MODEL_CALLS + 1)
+                info = assistants.spawn(ctx, "test", "readonly", assistants.MAX_CHILD_MODEL_CALLS)
+            finally:
+                drain(rid)
+        self.assertEqual(info["budget"], assistants.MAX_CHILD_MODEL_CALLS)
         child = assistants.child(ctx, info["agent_id"])
         self.assertEqual(child["used"], 12)
         self.assertEqual(child["status"], "paused")
@@ -210,9 +212,9 @@ class ParallelTests(unittest.TestCase):
         b.write_bytes(b"old")
         edits = [dict(relative_path=name, old_text="old", new_text="new") for name in ("a","b")]
         original = edit._replace_once
-        def external_write(*args):
+        def external_write(*args, **kwargs):
             b.write_bytes(b"external")
-            return original(*args)
+            return original(*args, **kwargs)
         with patch.object(edit, "_replace_once", side_effect=external_write):
             with self.assertRaisesRegex(ValueError, "已变化"):
                 edit.apply_edits(self.root, edits[::-1])

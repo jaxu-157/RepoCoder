@@ -7,8 +7,6 @@ from contextlib import ExitStack, contextmanager
 from time import perf_counter as monotonic
 from typing import Literal
 
-from pydantic import BaseModel, Field
-
 from app.computer import apps, controls, grounding, vision, targets, readback
 from app.computer import windows as native
 from app.computer.background import Background
@@ -20,67 +18,10 @@ from app.computer.history import Journal
 from app.computer.session import Channel
 from app.computer.tracking import Box, Controller, Policy, Target, difference, validate_box
 from app.persistence.storage import trusted_data_dir
-from app.computer.actions import ActionMixin
+from app.computer.actions import Action, ActionMixin, Expect
 from app.computer.observation import ObservationMixin
-from app.computer.realtime import RealtimeMixin
+from app.computer.realtime import RealtimeMixin, Rule
 from app.security.sandbox.resources import resource
-
-
-class Expect(BaseModel):
-    kind: Literal["text", "control", "changed", "stable", "pixel"]
-    value: str = Field("", max_length=140)
-    region: Box | None = None
-    rgb: tuple[int, int, int] | None = None
-    point: tuple[int, int] | None = None
-    tolerance: int = Field(15, ge=0, le=100)
-    timeout_ms: int = Field(3000, ge=100, le=15000)
-    threshold: float = Field(0.02, gt=0, le=1)
-
-
-class Action(BaseModel):
-    kind: Literal[
-        "move",
-        "relative",
-        "click",
-        "double_click",
-        "drag",
-        "scroll",
-        "keys",
-        "text",
-        "wait",
-    ]
-    x: int | None = None
-    y: int | None = None
-    end_x: int | None = None
-    end_y: int | None = None
-    button: Literal["left", "right", "middle"] = "left"
-    ticks: int = Field(0, ge=-30, le=30,description="滚轮格数，负值向下，正值向上，显式 direction 优先")
-    direction: Literal["up","down"] | None = None
-    keys: list[str] = Field(default_factory=list, max_length=6)
-    text: str = Field("", max_length=1500)
-    ms: int = Field(40, ge=0, le=5000)
-    ref: str | None = None
-    name: str | None = Field(None, min_length=1, max_length=140)
-    role: str = ""
-    element_id: int | None = None
-    skip_if_met: bool = False
-    expect: Expect | None = None
-
-
-    def wheel_ticks(self):
-        if self.direction:
-            return (-1 if self.direction=="down" else 1) * (abs(self.ticks) or 1)
-        return self.ticks
-
-
-class Rule(BaseModel):
-    x: int
-    y: int
-    rgb: tuple[int, int, int]
-    tolerance: int = Field(15, ge=0, le=255)
-    keys: list[str] = Field(default_factory=list, max_length=4)
-    hold_ms: int = Field(25, ge=1, le=300)
-    stop: bool = False
 
 
 class Desktop(ObservationMixin, ActionMixin, RealtimeMixin):

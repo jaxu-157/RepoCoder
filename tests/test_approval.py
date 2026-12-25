@@ -143,7 +143,7 @@ class ApprovalFlowTests(unittest.TestCase):
             workspace = directory / "workspace"
             workspace.mkdir()
             model = ScriptedModel("update_plan", {
-                "plan": [{"step": "检查项目", "status": "completed"}],
+                "plan": [{"step": "检查项目", "status": "in_progress"}],
                 "criteria": ["检查完成"],
             })
             review = task_review.ReviewResult(

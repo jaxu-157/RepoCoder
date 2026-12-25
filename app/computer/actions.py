@@ -3,9 +3,57 @@
 from contextlib import ExitStack, contextmanager
 from typing import Literal
 
+from pydantic import BaseModel, Field
+
 from app.computer import controls, grounding, readback, targets
 from app.computer.stages import Entry, compile_fields
 from app.computer.tracking import Box, difference, validate_box
+
+
+class Expect(BaseModel):
+    kind: Literal["text", "control", "changed", "stable", "pixel"]
+    value: str = Field("", max_length=140)
+    region: Box | None = None
+    rgb: tuple[int, int, int] | None = None
+    point: tuple[int, int] | None = None
+    tolerance: int = Field(15, ge=0, le=100)
+    timeout_ms: int = Field(3000, ge=100, le=15000)
+    threshold: float = Field(0.02, gt=0, le=1)
+
+
+class Action(BaseModel):
+    kind: Literal[
+        "move",
+        "relative",
+        "click",
+        "double_click",
+        "drag",
+        "scroll",
+        "keys",
+        "text",
+        "wait",
+    ]
+    x: int | None = None
+    y: int | None = None
+    end_x: int | None = None
+    end_y: int | None = None
+    button: Literal["left", "right", "middle"] = "left"
+    ticks: int = Field(0, ge=-30, le=30,description="滚轮格数，负值向下，正值向上，显式 direction 优先")
+    direction: Literal["up","down"] | None = None
+    keys: list[str] = Field(default_factory=list, max_length=6)
+    text: str = Field("", max_length=1500)
+    ms: int = Field(40, ge=0, le=5000)
+    ref: str | None = None
+    name: str | None = Field(None, min_length=1, max_length=140)
+    role: str = ""
+    element_id: int | None = None
+    skip_if_met: bool = False
+    expect: Expect | None = None
+
+    def wheel_ticks(self):
+        if self.direction:
+            return (-1 if self.direction=="down" else 1) * (abs(self.ticks) or 1)
+        return self.ticks
 
 
 def _ctrl():
@@ -403,7 +451,7 @@ class ActionMixin:
     def act(
         self,
         frame: str,
-        actions: list["Action"] | None = None,
+        actions: list[Action] | None = None,
         coordinates: Literal["ocr", "vision"] = "ocr",
         clicks: list[str] | None = None,
         read_after: list[int] | None = None,
